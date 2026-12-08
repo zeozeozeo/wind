@@ -48,46 +48,55 @@ required_extensions: [1]cstring = {"VK_KHR_win32_surface"}
 
 @(private = "file")
 load_vulkan :: proc() -> bool {
-	if vulkan_load_attempted { return vulkan_lib != nil }
+	if vulkan_load_attempted {return vulkan_lib != nil}
 	vulkan_load_attempted = true
 	vulkan_lib, _ = dynlib.load_library("vulkan-1.dll")
 	return vulkan_lib != nil
 }
 
-get_instance_proc_address_vulkan :: proc(instance: Vulkan_Instance, procname: string) -> Proc {
-	if !load_vulkan() { return nil }
+instance_proc_address_vulkan :: proc(instance: Vulkan_Instance, procname: string) -> rawptr {
+	if !load_vulkan() {return nil}
 	ptr, found := dynlib.symbol_address(vulkan_lib, "vkGetInstanceProcAddr")
-	if !found { return nil }
+	if !found {return nil}
 	get_proc := (proc "c" (instance: Vulkan_Instance, name: cstring) -> rawptr)(ptr)
 	name := strings.clone_to_cstring(procname, context.temp_allocator)
-	return Proc(get_proc(instance, name))
+	return get_proc(instance, name)
 }
 
-get_required_instance_extensions_vulkan :: proc(count: ^uint) -> [^]cstring {
-	if count != nil { count^ = uint(len(required_extensions)) }
-	return &required_extensions[0]
+required_instance_extensions_vulkan :: proc() -> []cstring {
+	return required_extensions[:]
 }
 
-window_create_surface_vulkan :: proc(win_: ^Window, instance: Vulkan_Instance, surface: ^Vulkan_Surface) -> Vulkan_Result {
-	if win_ == nil || surface == nil { return Vulkan_Result(-1) }
-	proc_ptr := get_instance_proc_address_vulkan(instance, "vkCreateWin32SurfaceKHR")
-	if proc_ptr == nil { return Vulkan_Result(-1) }
+window_create_surface_vulkan :: proc(
+	win: ^Window,
+	instance: Vulkan_Instance,
+) -> (
+	surface: Vulkan_Surface,
+	result: Vulkan_Result,
+) {
+	if win == nil {return {}, Vulkan_Result(-1)}
+	proc_ptr := instance_proc_address_vulkan(instance, "vkCreateWin32SurfaceKHR")
+	if proc_ptr == nil {return {}, Vulkan_Result(-1)}
 	create := (PFN_vkCreateWin32SurfaceKHR)(proc_ptr)
-	ci := Win32_Surface_Create_Info{
-		s_type = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+	ci := Win32_Surface_Create_Info {
+		s_type    = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
 		hinstance = rawptr(info.platform.instance),
-		hwnd = rawptr(win_.src.window),
+		hwnd      = rawptr(win.src.window),
 	}
-	return Vulkan_Result(create(instance, &ci, nil, surface))
+	result = Vulkan_Result(create(instance, &ci, nil, &surface))
+	return
 }
 
-get_physical_device_presentation_support_vulkan :: proc(
+physical_device_presentation_support_vulkan :: proc(
 	instance: Vulkan_Instance,
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
 ) -> bool {
-	proc_ptr := get_instance_proc_address_vulkan(instance, "vkGetPhysicalDeviceWin32PresentationSupportKHR")
-	if proc_ptr == nil { return false }
+	proc_ptr := instance_proc_address_vulkan(
+		instance,
+		"vkGetPhysicalDeviceWin32PresentationSupportKHR",
+	)
+	if proc_ptr == nil {return false}
 	query := (PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR)(proc_ptr)
 	return query(physical_device, queue_family_index) != 0
 }

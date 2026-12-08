@@ -14,18 +14,16 @@ Platform_Info :: struct {
 	class_name:  string,
 
 	// Drag-and-drop state is owned by the core (wind.odin) on all backends.
-	dnd_build: bool,
-	dnd_root:  ^Data_Drop_Node,
-	dnd_cur:   ^Data_Drop_Node,
-
-	using x11: X11_Info,
-	using wl:  Wayland_Info,
+	dnd_build:   bool,
+	dnd_root:    ^Drop_Data,
+	dnd_cur:     ^Drop_Data,
+	using x11:   X11_Info,
+	using wl:    Wayland_Info,
 }
 
 Window_Src :: struct {
-	using x11: X11_Window,
-	using wl:  Wayland_Window,
-
+	using x11:  X11_Window,
+	using wl:   Wayland_Window,
 	gl_context: ^GL_Context,
 }
 
@@ -35,10 +33,10 @@ Native_Image :: struct {
 }
 
 Surface :: struct {
-	data:         [^]u8,
+	data:         []u8,
 	w, h:         i32,
 	format:       Format,
-	convert_func: Convert_Image_Data_Func,
+	convert_func: Image_Convert_Func,
 	native:       Native_Image,
 }
 
@@ -48,16 +46,16 @@ GL_Context_Kind :: enum u8 {
 }
 
 GL_Context :: struct {
-	kind:        GL_Context_Kind,
+	kind:          GL_Context_Kind,
 
 	// GLX (X11)
-	ctx:         GLX_Context,
+	ctx:           GLX_Context,
 
 	// EGL (X11 or Wayland)
-	egl_display: egl.Display,
-	egl_config:  egl.Config,
-	egl_surface: egl.Surface,
-	egl_context: egl.Context,
+	egl_display:   egl.Display,
+	egl_config:    egl.Config,
+	egl_surface:   egl.Surface,
+	egl_context:   egl.Context,
 
 	// Wayland
 	wl_egl_window: rawptr,
@@ -243,12 +241,12 @@ platform_window_set_border :: proc(win: ^Window, border: bool) {
 	x11_window_set_border(win, border)
 }
 
-platform_window_set_name :: proc(win: ^Window, name: string) {
+platform_window_set_title :: proc(win: ^Window, name: string) {
 	if info.platform.use_wayland {
-		wl_window_set_name(win, name)
+		wl_window_set_title(win, name)
 		return
 	}
-	x11_window_set_name(win, name)
+	x11_window_set_title(win, name)
 }
 
 platform_window_set_dnd :: proc(win: ^Window, allow: bool) {
@@ -267,56 +265,62 @@ platform_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
 	x11_window_set_mouse_passthrough(win, passthrough)
 }
 
-platform_window_set_icon_ex :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, type: Icon_Type) -> bool {
+platform_window_set_icon_ex :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	type: Icon_Flags,
+) -> bool {
 	if info.platform.use_wayland {
 		return wl_window_set_icon_ex(win, data, w, h, format, type)
 	}
 	return x11_window_set_icon_ex(win, data, w, h, format, type)
 }
 
-platform_window_set_mouse :: proc(win: ^Window, mouse: ^Mouse) -> bool {
+platform_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
 	if info.platform.use_wayland {
-		return wl_window_set_mouse(win, mouse)
+		return wl_window_set_cursor(win, mouse)
 	}
-	return x11_window_set_mouse(win, mouse)
+	return x11_window_set_cursor(win, mouse)
 }
 
-platform_create_mouse_standard :: proc(icon: Mouse_Icon) -> ^Mouse {
+platform_create_cursor_standard :: proc(icon: Cursor_Shape) -> ^Cursor {
 	if info.platform.use_wayland {
-		return wl_create_mouse_standard(icon)
+		return wl_create_cursor_standard(icon)
 	}
-	return x11_create_mouse_standard(icon)
+	return x11_create_cursor_standard(icon)
 }
 
-platform_create_mouse :: proc(data: [^]u8, w, h: i32, format: Format) -> ^Mouse {
+platform_create_cursor :: proc(data: []u8, w, h: i32, format: Format) -> ^Cursor {
 	if info.platform.use_wayland {
-		return wl_create_mouse(data, w, h, format)
+		return wl_create_cursor(data, w, h, format)
 	}
-	return x11_create_mouse(data, w, h, format)
+	return x11_create_cursor(data, w, h, format)
 }
 
-platform_free_mouse :: proc(mouse: ^Mouse) {
+platform_free_cursor :: proc(mouse: ^Cursor) {
 	if info.platform.use_wayland {
-		wl_free_mouse(mouse)
+		wl_free_cursor(mouse)
 		return
 	}
-	x11_free_mouse(mouse)
+	x11_free_cursor(mouse)
 }
 
-platform_window_move_mouse :: proc(win: ^Window, x, y: i32) {
+platform_window_move_cursor :: proc(win: ^Window, x, y: i32) {
 	if info.platform.use_wayland {
-		wl_window_move_mouse(win, x, y)
+		wl_window_move_cursor(win, x, y)
 		return
 	}
-	x11_window_move_mouse(win, x, y)
+	x11_window_move_cursor(win, x, y)
 }
 
-platform_window_show_mouse :: proc(win: ^Window, show: bool) {
+platform_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
 	if info.platform.use_wayland {
-		wl_window_show_mouse(win, show)
+		wl_window_set_cursor_visible(win, show)
 		return
 	}
-	x11_window_show_mouse(win, show)
+	x11_window_set_cursor_visible(win, show)
 }
 
 platform_window_flash :: proc(win: ^Window, request: Flash_Request) {
@@ -335,11 +339,11 @@ platform_window_fetch_size :: proc(win: ^Window) {
 	x11_window_fetch_size(win)
 }
 
-platform_window_get_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
+platform_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
 	if info.platform.use_wayland {
-		return wl_window_get_mouse(win, x, y)
+		return wl_window_mouse(win, x, y)
 	}
-	return x11_window_get_mouse(win, x, y)
+	return x11_window_mouse(win, x, y)
 }
 
 platform_get_global_mouse :: proc(x, y: ^i32) -> bool {
@@ -424,28 +428,39 @@ platform_stop_check_events :: proc() {
 	x11_stop_check_events()
 }
 
-platform_write_clipboard :: proc(data: ^Data_Transfer) -> bool {
+platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 	if info.platform.use_wayland {
 		return wl_write_clipboard(data)
 	}
 	return x11_write_clipboard(data)
 }
 
-platform_read_clipboard_ptr :: proc(requested: Data_Transfer_Type, buffer: [^]u8, capacity: uint, data: ^Data_Transfer) -> bool {
+platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
 	if info.platform.use_wayland {
-		return wl_read_clipboard_ptr(requested, buffer, capacity, data)
+		return wl_read_clipboard(requested)
 	}
-	return x11_read_clipboard_ptr(requested, buffer, capacity, data)
+	return x11_read_clipboard(requested)
 }
 
-platform_window_create_surface_ptr :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_window_create_surface_ptr :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	if info.platform.use_wayland {
 		return wl_window_create_surface_ptr(win, data, w, h, format, surface)
 	}
 	return x11_window_create_surface_ptr(win, data, w, h, format, surface)
 }
 
-platform_create_surface_ptr :: proc(data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_create_surface_ptr :: proc(
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	if info.platform.use_wayland {
 		return wl_create_surface_ptr(data, w, h, format, surface)
 	}
@@ -476,19 +491,19 @@ platform_poll_monitors :: proc() {
 	x11_poll_monitors()
 }
 
-platform_free_monitors :: proc() {
+platform_destroy_monitors :: proc() {
 	if info.platform.use_wayland {
-		wl_free_monitors()
+		wl_destroy_monitors()
 		return
 	}
-	x11_free_monitors()
+	x11_destroy_monitors()
 }
 
-platform_monitor_get_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
+platform_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
 	if info.platform.use_wayland {
-		return wl_monitor_get_workarea(mon, x, y, width, height)
+		return wl_monitor_workarea(mon, x, y, width, height)
 	}
-	return x11_monitor_get_workarea(mon, x, y, width, height)
+	return x11_monitor_workarea(mon, x, y, width, height)
 }
 
 platform_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mode {
@@ -519,7 +534,11 @@ platform_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
 	return x11_monitor_set_gamma(mon, gamma)
 }
 
-platform_monitor_request_mode :: proc(mon: ^Monitor, mode: ^Monitor_Mode, request: Mode_Requests) -> bool {
+platform_monitor_request_mode :: proc(
+	mon: ^Monitor,
+	mode: ^Monitor_Mode,
+	request: Mode_Requests,
+) -> bool {
 	if info.platform.use_wayland {
 		return wl_monitor_request_mode(mon, mode, request)
 	}

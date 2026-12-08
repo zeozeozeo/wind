@@ -39,10 +39,10 @@ create_wayland_surface :: proc(
 	instance: Vulkan_Instance,
 	surface: ^Vulkan_Surface,
 ) -> Vulkan_Result {
-	proc_ptr := get_instance_proc_address_vulkan(instance, "vkCreateWaylandSurfaceKHR")
-	if proc_ptr == nil { return Vulkan_Result(-1) }
+	proc_ptr := instance_proc_address_vulkan(instance, "vkCreateWaylandSurfaceKHR")
+	if proc_ptr == nil {return Vulkan_Result(-1)}
 	create := (PFN_vkCreateWaylandSurfaceKHR)(proc_ptr)
-	ci := Wayland_Surface_Create_Info{
+	ci := Wayland_Surface_Create_Info {
 		s_type  = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
 		display = info.platform.wl_display,
 		surface = win.src.wl_surface,
@@ -56,8 +56,11 @@ wayland_presentation_support :: proc(
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
 ) -> bool {
-	proc_ptr := get_instance_proc_address_vulkan(instance, "vkGetPhysicalDeviceWaylandPresentationSupportKHR")
-	if proc_ptr == nil { return false }
+	proc_ptr := instance_proc_address_vulkan(
+		instance,
+		"vkGetPhysicalDeviceWaylandPresentationSupportKHR",
+	)
+	if proc_ptr == nil {return false}
 	query := (PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR)(proc_ptr)
 	return query(physical_device, queue_family_index, info.platform.wl_display) != 0
 }

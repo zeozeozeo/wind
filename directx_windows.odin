@@ -3,17 +3,19 @@
 
 package wind
 
-import dxgi "vendor:directx/dxgi"
 import win "core:sys/windows"
+import dxgi "vendor:directx/dxgi"
 
-/// Creates a DXGI swap chain for the window. Returns 0 on success, -2 on failure.
+/// Creates a DXGI swap chain for the window. `result` is 0 on success, -2 on failure.
 window_create_swap_chain_direct_x :: proc(
 	win_: ^Window,
 	factory: ^dxgi.IFactory,
 	device: ^dxgi.IUnknown,
-	swapchain: ^^dxgi.ISwapChain,
-) -> i32 {
-	if win_ == nil || factory == nil || device == nil || swapchain == nil { return -2 }
+) -> (
+	swapchain: ^dxgi.ISwapChain,
+	result: i32,
+) {
+	if win_ == nil || factory == nil || device == nil {return nil, -2}
 
 	desc := dxgi.SWAP_CHAIN_DESC{}
 	desc.BufferCount = 2
@@ -27,10 +29,10 @@ window_create_swap_chain_direct_x :: proc(
 	desc.Windowed = win.TRUE
 	desc.Flags = {.ALLOW_MODE_SWITCH}
 
-	hr := factory.CreateSwapChain(factory, device, &desc, swapchain)
+	hr := factory.CreateSwapChain(factory, device, &desc, &swapchain)
 	if hr < 0 {
-		debug_callback(.Error, .DirectX_Context, "Failed to create DirectX swap chain")
-		return -2
+		debug_report(.Error, .DirectX, "Failed to create DirectX swap chain")
+		return nil, -2
 	}
-	return 0
+	return swapchain, 0
 }

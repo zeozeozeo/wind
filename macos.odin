@@ -4,12 +4,12 @@
 package wind
 
 import "base:intrinsics"
-import "core:c"
 import "base:runtime"
+import "core:c"
 import "core:math"
 import "core:os"
-import "core:unicode/utf8"
 import objc "core:sys/darwin/Foundation"
+import "core:unicode/utf8"
 
 // ---------------------------------------------------------------------------
 // System framework declarations
@@ -65,18 +65,7 @@ foreign carbon {
 	TISCopyCurrentKeyboardLayoutInputSource :: proc() -> rawptr ---
 	TISGetInputSourceProperty :: proc(source: rawptr, property: rawptr) -> rawptr ---
 	LMGetKbdType :: proc() -> u8 ---
-	UCKeyTranslate :: proc(
-		layout: rawptr,
-		virtual_key: u16,
-		key_action: u16,
-		modifier_state: u32,
-		keyboard_type: u32,
-		options: u32,
-		dead_key_state: ^u32,
-		max_length: uint,
-		actual_length: ^uint,
-		unicode_string: [^]u16,
-	) -> i32 ---
+	UCKeyTranslate :: proc(layout: rawptr, virtual_key: u16, key_action: u16, modifier_state: u32, keyboard_type: u32, options: u32, dead_key_state: ^u32, max_length: uint, actual_length: ^uint, unicode_string: [^]u16) -> i32 ---
 }
 
 // ---------------------------------------------------------------------------
@@ -90,17 +79,13 @@ Platform_Info :: struct {
 	view_class:         objc.Class,
 	window_class:       objc.Class,
 	delegate_class:     objc.Class,
-
-	gl_handle: rawptr,
-	flash:     objc.Integer,
-
-	stop_flag: bool,
-
-	dnd_build: bool,
-	dnd_root:  ^Data_Drop_Node,
-	dnd_cur:   ^Data_Drop_Node,
-
-	primary: ^Monitor_Node,
+	gl_handle:          rawptr,
+	flash:              objc.Integer,
+	stop_flag:          bool,
+	dnd_build:          bool,
+	dnd_root:           ^Drop_Data,
+	dnd_cur:            ^Drop_Data,
+	primary:            ^Monitor_Node,
 }
 
 Window_Src :: struct {
@@ -120,10 +105,10 @@ Native_Image :: struct {
 }
 
 Surface :: struct {
-	data:         [^]u8,
+	data:         []u8,
 	w, h:         i32,
 	format:       Format,
-	convert_func: Convert_Image_Data_Func,
+	convert_func: Image_Convert_Func,
 	native:       Native_Image,
 }
 
@@ -171,7 +156,12 @@ GL_Context :: struct {
 ns_send :: intrinsics.objc_send
 
 @(private = "file")
-add_method :: proc(cls: objc.Class, selector: cstring, implementation: $T, encoding: cstring) where intrinsics.type_is_proc(T) {
+add_method :: proc(
+	cls: objc.Class,
+	selector: cstring,
+	implementation: $T,
+	encoding: cstring,
+) where intrinsics.type_is_proc(T) {
 	objc.class_addMethod(cls, objc.sel_registerName(selector), auto_cast implementation, encoding)
 }
 
@@ -205,7 +195,7 @@ ns_string :: proc(s: string) -> ^objc.String {
 @(private = "file")
 main_screen_height :: proc() -> f64 {
 	main := objc.Screen_mainScreen()
-	if main == nil { return 0 }
+	if main == nil {return 0}
 	frame := objc.Screen_frame(main)
 	return f64(frame.size.height)
 }
@@ -220,39 +210,126 @@ cocoa_y_transform :: proc(y: f64) -> f64 {
 // ---------------------------------------------------------------------------
 
 @(private = "file")
-key_table := [?]struct{ code: u8, key: Key }{
-	{0x1D, .Num_0}, {0x12, .Num_1}, {0x13, .Num_2}, {0x14, .Num_3},
-	{0x15, .Num_4}, {0x17, .Num_5}, {0x16, .Num_6}, {0x1A, .Num_7},
-	{0x1C, .Num_8}, {0x19, .Num_9},
-	{0x00, .A}, {0x0B, .B}, {0x08, .C}, {0x02, .D}, {0x0E, .E}, {0x03, .F},
-	{0x05, .G}, {0x04, .H}, {0x22, .I}, {0x26, .J}, {0x28, .K}, {0x25, .L},
-	{0x2E, .M}, {0x2D, .N}, {0x1F, .O}, {0x23, .P}, {0x0C, .Q}, {0x0F, .R},
-	{0x01, .S}, {0x11, .T}, {0x20, .U}, {0x09, .V}, {0x0D, .W}, {0x07, .X},
-	{0x10, .Y}, {0x06, .Z},
-	{0x27, .Apostrophe}, {0x2A, .BackSlash}, {0x2B, .Comma}, {0x18, .Equal},
-	{0x32, .Backtick}, {0x21, .Bracket}, {0x1B, .Minus}, {0x2F, .Period},
-	{0x1E, .CloseBracket}, {0x29, .Semicolon}, {0x2C, .Slash},
-	{0x0A, .World1}, {0x33, .BackSpace}, {0x39, .CapsLock}, {0x75, .Delete},
-	{0x7D, .Down}, {0x77, .End}, {0x24, .Return}, {0x35, .Escape},
-	{0x7A, .F1}, {0x78, .F2}, {0x63, .F3}, {0x76, .F4}, {0x60, .F5},
-	{0x61, .F6}, {0x62, .F7}, {0x64, .F8}, {0x65, .F9}, {0x6D, .F10},
-	{0x67, .F11}, {0x6F, .F12}, {0x69, .F13}, {0x6B, .F14}, {0x71, .F15},
-	{0x6A, .F16}, {0x40, .F17}, {0x4F, .F18}, {0x50, .F19}, {0x5A, .F20},
-	{0x73, .Home}, {0x72, .Insert}, {0x7B, .Left},
-	{0x3A, .AltL}, {0x3B, .ControlL}, {0x38, .ShiftL}, {0x37, .SuperL},
-	{0x6E, .Menu}, {0x47, .NumLock}, {0x79, .PageDown}, {0x74, .PageUp},
-	{0x7C, .Right}, {0x3D, .AltR}, {0x3E, .ControlR}, {0x3C, .ShiftR},
-	{0x36, .SuperR}, {0x31, .Space}, {0x30, .Tab}, {0x7E, .Up},
-	{0x52, .Pad0}, {0x53, .Pad1}, {0x54, .Pad2}, {0x55, .Pad3},
-	{0x56, .Pad4}, {0x57, .Pad5}, {0x58, .Pad6}, {0x59, .Pad7},
-	{0x5B, .Pad8}, {0x5C, .Pad9}, {0x45, .PadPlus}, {0x41, .PadPeriod},
-	{0x4B, .PadSlash}, {0x4C, .PadReturn}, {0x51, .PadEqual},
-	{0x43, .PadMultiply}, {0x4E, .PadMinus},
+key_table := [?]struct {
+	code: u8,
+	key:  Key,
+} {
+	{0x1D, .Num_0},
+	{0x12, .Num_1},
+	{0x13, .Num_2},
+	{0x14, .Num_3},
+	{0x15, .Num_4},
+	{0x17, .Num_5},
+	{0x16, .Num_6},
+	{0x1A, .Num_7},
+	{0x1C, .Num_8},
+	{0x19, .Num_9},
+	{0x00, .A},
+	{0x0B, .B},
+	{0x08, .C},
+	{0x02, .D},
+	{0x0E, .E},
+	{0x03, .F},
+	{0x05, .G},
+	{0x04, .H},
+	{0x22, .I},
+	{0x26, .J},
+	{0x28, .K},
+	{0x25, .L},
+	{0x2E, .M},
+	{0x2D, .N},
+	{0x1F, .O},
+	{0x23, .P},
+	{0x0C, .Q},
+	{0x0F, .R},
+	{0x01, .S},
+	{0x11, .T},
+	{0x20, .U},
+	{0x09, .V},
+	{0x0D, .W},
+	{0x07, .X},
+	{0x10, .Y},
+	{0x06, .Z},
+	{0x27, .Apostrophe},
+	{0x2A, .BackSlash},
+	{0x2B, .Comma},
+	{0x18, .Equal},
+	{0x32, .Backtick},
+	{0x21, .Bracket},
+	{0x1B, .Minus},
+	{0x2F, .Period},
+	{0x1E, .CloseBracket},
+	{0x29, .Semicolon},
+	{0x2C, .Slash},
+	{0x0A, .World1},
+	{0x33, .BackSpace},
+	{0x39, .CapsLock},
+	{0x75, .Delete},
+	{0x7D, .Down},
+	{0x77, .End},
+	{0x24, .Return},
+	{0x35, .Escape},
+	{0x7A, .F1},
+	{0x78, .F2},
+	{0x63, .F3},
+	{0x76, .F4},
+	{0x60, .F5},
+	{0x61, .F6},
+	{0x62, .F7},
+	{0x64, .F8},
+	{0x65, .F9},
+	{0x6D, .F10},
+	{0x67, .F11},
+	{0x6F, .F12},
+	{0x69, .F13},
+	{0x6B, .F14},
+	{0x71, .F15},
+	{0x6A, .F16},
+	{0x40, .F17},
+	{0x4F, .F18},
+	{0x50, .F19},
+	{0x5A, .F20},
+	{0x73, .Home},
+	{0x72, .Insert},
+	{0x7B, .Left},
+	{0x3A, .AltL},
+	{0x3B, .ControlL},
+	{0x38, .ShiftL},
+	{0x37, .SuperL},
+	{0x6E, .Menu},
+	{0x47, .NumLock},
+	{0x79, .PageDown},
+	{0x74, .PageUp},
+	{0x7C, .Right},
+	{0x3D, .AltR},
+	{0x3E, .ControlR},
+	{0x3C, .ShiftR},
+	{0x36, .SuperR},
+	{0x31, .Space},
+	{0x30, .Tab},
+	{0x7E, .Up},
+	{0x52, .Pad0},
+	{0x53, .Pad1},
+	{0x54, .Pad2},
+	{0x55, .Pad3},
+	{0x56, .Pad4},
+	{0x57, .Pad5},
+	{0x58, .Pad6},
+	{0x59, .Pad7},
+	{0x5B, .Pad8},
+	{0x5C, .Pad9},
+	{0x45, .PadPlus},
+	{0x41, .PadPeriod},
+	{0x4B, .PadSlash},
+	{0x4C, .PadReturn},
+	{0x51, .PadEqual},
+	{0x43, .PadMultiply},
+	{0x4E, .PadMinus},
 }
 
 platform_init_keycodes :: proc() {
-	for i in 0 ..< 256 { info.keycodes[i] = .Null }
-	for entry in key_table { info.keycodes[entry.code] = entry.key }
+	for i in 0 ..< 256 {info.keycodes[i] = .None}
+	for entry in key_table {info.keycodes[entry.code] = entry.key}
 
 	for i in int(Key.Space) ..< int(Key.Count) {
 		for y in 0 ..< 256 {
@@ -270,14 +347,16 @@ platform_init_keycodes :: proc() {
 // ---------------------------------------------------------------------------
 
 @(private = "file")
-tracking_area_options :: u64(0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400)
+tracking_area_options :: u64(
+	0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400,
+)
 
 @(private = "file")
 register_view_class :: proc() -> objc.Class {
 	cls := objc.objc_lookUpClass("WindView")
-	if cls != nil { return cls }
+	if cls != nil {return cls}
 	cls = objc.objc_allocateClassPair(objc.objc_lookUpClass("NSView"), "WindView", 0)
-	if cls == nil { return nil }
+	if cls == nil {return nil}
 
 	add_pointer_ivar(cls, "wind_window")
 	add_pointer_ivar(cls, "tracking_area")
@@ -322,9 +401,9 @@ register_view_class :: proc() -> objc.Class {
 @(private = "file")
 register_window_class :: proc() -> objc.Class {
 	cls := objc.objc_lookUpClass("WindWindow")
-	if cls != nil { return cls }
+	if cls != nil {return cls}
 	cls = objc.objc_allocateClassPair(objc.objc_lookUpClass("NSWindow"), "WindWindow", 0)
-	if cls == nil { return nil }
+	if cls == nil {return nil}
 
 	add_pointer_ivar(cls, "wind_window")
 	add_method(cls, "canBecomeKeyWindow", window_can_become_key, "B@:")
@@ -337,9 +416,9 @@ register_window_class :: proc() -> objc.Class {
 @(private = "file")
 register_delegate_class :: proc() -> objc.Class {
 	cls := objc.objc_lookUpClass("WindWindowDelegate")
-	if cls != nil { return cls }
+	if cls != nil {return cls}
 	cls = objc.objc_allocateClassPair(objc.objc_lookUpClass("NSObject"), "WindWindowDelegate", 0)
-	if cls == nil { return nil }
+	if cls == nil {return nil}
 
 	add_pointer_ivar(cls, "wind_window")
 	add_method(cls, "windowDidResize:", delegate_window_did_resize, "v@:@")
@@ -357,11 +436,16 @@ register_delegate_class :: proc() -> objc.Class {
 @(private = "file")
 register_app_delegate_class :: proc() -> objc.Class {
 	cls := objc.objc_lookUpClass("WindAppDelegate")
-	if cls != nil { return cls }
+	if cls != nil {return cls}
 	cls = objc.objc_allocateClassPair(objc.objc_lookUpClass("NSObject"), "WindAppDelegate", 0)
-	if cls == nil { return nil }
+	if cls == nil {return nil}
 
-	add_method(cls, "applicationDidChangeScreenParameters:", app_did_change_screen_parameters, "v@:@")
+	add_method(
+		cls,
+		"applicationDidChangeScreenParameters:",
+		app_did_change_screen_parameters,
+		"v@:@",
+	)
 	add_method(cls, "applicationShouldTerminate:", app_should_terminate, "Q@:@")
 
 	objc.objc_registerClassPair(cls)
@@ -373,23 +457,26 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	p := &info.platform
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	p.app = objc.Application_sharedApplication()
-	if p.app == nil { return -1 }
+	if p.app == nil {return -1}
 	objc.Application_setActivationPolicy(p.app, .Regular)
 
 	p.view_class = register_view_class()
 	p.window_class = register_window_class()
 	p.delegate_class = register_delegate_class()
 	p.app_delegate_class = register_app_delegate_class()
-	if p.view_class == nil || p.window_class == nil || p.delegate_class == nil || p.app_delegate_class == nil {
-		debug_callback(.Error, .Objc_Runtime, "failed to register Objective-C classes")
+	if p.view_class == nil ||
+	   p.window_class == nil ||
+	   p.delegate_class == nil ||
+	   p.app_delegate_class == nil {
+		debug_report(.Error, .ObjC_Runtime, "failed to register Objective-C classes")
 		return -1
 	}
 
 	p.app_delegate = (^objc.Object)(objc.class_createInstance(p.app_delegate_class, 0))
-	if p.app_delegate == nil { return -1 }
+	if p.app_delegate == nil {return -1}
 	p.app_delegate = objc.init(p.app_delegate)
 	ns_send(nil, p.app, "setDelegate:", p.app_delegate)
 	objc.Application_finishLaunching(p.app)
@@ -419,14 +506,16 @@ platform_deinit :: proc() {
 	}
 
 	if info.root == nil {
-		if p.view_class != nil { objc.objc_disposeClassPair(p.view_class); p.view_class = nil }
-		if p.window_class != nil { objc.objc_disposeClassPair(p.window_class); p.window_class = nil }
-		if p.delegate_class != nil { objc.objc_disposeClassPair(p.delegate_class); p.delegate_class = nil }
-		if p.app_delegate_class != nil { objc.objc_disposeClassPair(p.app_delegate_class); p.app_delegate_class = nil }
+		if p.view_class != nil {objc.objc_disposeClassPair(p.view_class); p.view_class = nil}
+		if p.window_class != nil {objc.objc_disposeClassPair(p.window_class); p.window_class = nil}
+		if p.delegate_class !=
+		   nil {objc.objc_disposeClassPair(p.delegate_class); p.delegate_class = nil}
+		if p.app_delegate_class !=
+		   nil {objc.objc_disposeClassPair(p.app_delegate_class); p.app_delegate_class = nil}
 	}
 
 	pool := autorelease_pool()
-	if pool != nil { ns_send(nil, pool, "drain") }
+	if pool != nil {ns_send(nil, pool, "drain")}
 }
 
 // ---------------------------------------------------------------------------
@@ -435,26 +524,39 @@ platform_deinit :: proc() {
 
 platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Window {
 	p := &info.platform
-	if p.app == nil || p.window_class == nil || p.view_class == nil || p.delegate_class == nil { return nil }
+	if p.app == nil ||
+	   p.window_class == nil ||
+	   p.view_class == nil ||
+	   p.delegate_class == nil {return nil}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	content_h := f64(win.h)
-	rect := objc.Rect{
-		origin = objc.Point{x = objc.Float(f64(win.x)), y = objc.Float(cocoa_y_transform(f64(win.y) + content_h - 1.0))},
-		size   = objc.Size{width = objc.Float(f64(win.w)), height = objc.Float(content_h)},
+	rect := objc.Rect {
+		origin = objc.Point {
+			x = objc.Float(f64(win.x)),
+			y = objc.Float(cocoa_y_transform(f64(win.y) + content_h - 1.0)),
+		},
+		size = objc.Size{width = objc.Float(f64(win.w)), height = objc.Float(content_h)},
 	}
 
 	mask := objc.WindowStyleMask{.Closable, .Miniaturizable}
-	if .NoResize not_in flags { mask += {.Resizable} }
-	if .NoBorder not_in flags { mask += {.Titled} }
+	if .NoResize not_in flags {mask += {.Resizable}}
+	if .NoBorder not_in flags {mask += {.Titled}}
 
 	window := (^objc.Window)(objc.class_createInstance(p.window_class, 0))
-	if window == nil { return nil }
-	window = ns_send(^objc.Window, window,
-		"initWithContentRect:styleMask:backing:defer:", rect, mask, objc.BackingStoreType.Buffered, objc.BOOL(false))
-	if window == nil { return nil }
+	if window == nil {return nil}
+	window = ns_send(
+		^objc.Window,
+		window,
+		"initWithContentRect:styleMask:backing:defer:",
+		rect,
+		mask,
+		objc.BackingStoreType.Buffered,
+		objc.BOOL(false),
+	)
+	if window == nil {return nil}
 	win.src.window = window
 	set_window_ivar(window, win)
 	ns_send(nil, window, "setReleasedWhenClosed:", objc.BOOL(false))
@@ -466,7 +568,7 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 	}
 
 	delegate := (^objc.Object)(objc.class_createInstance(p.delegate_class, 0))
-	if delegate == nil { return nil }
+	if delegate == nil {return nil}
 	delegate = objc.init(delegate)
 	win.src.delegate = delegate
 	set_window_ivar(delegate, win)
@@ -484,9 +586,14 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 	}
 
 	view := (^objc.View)(objc.class_createInstance(p.view_class, 0))
-	if view == nil { return nil }
-	view = objc.View_initWithFrame(view,
-		objc.Rect{origin = objc.Point{0, 0}, size = objc.Size{width = objc.Float(f64(win.w)), height = objc.Float(content_h)}})
+	if view == nil {return nil}
+	view = objc.View_initWithFrame(
+		view,
+		objc.Rect {
+			origin = objc.Point{0, 0},
+			size = objc.Size{width = objc.Float(f64(win.w)), height = objc.Float(content_h)},
+		},
+	)
 	win.src.view = view
 	set_window_ivar(view, win)
 
@@ -506,13 +613,13 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 
 @(private = "file")
 register_dragged_types :: proc(view: ^objc.View) {
-	types := [3]^objc.Object{
+	types := [3]^objc.Object {
 		objc.AT("public.url"),
 		objc.AT("public.file-url"),
 		objc.AT("public.utf8-plain-text"),
 	}
 	arr := objc.Array_initWithObjects(objc.Array_alloc(), &types[0], objc.UInteger(len(types)))
-	if arr == nil { return }
+	if arr == nil {return}
 	ns_send(nil, view, "registerForDraggedTypes:", arr)
 	ns_send(nil, arr, "release")
 }
@@ -554,7 +661,7 @@ platform_window_close :: proc(win: ^Window) {
 
 platform_window_show :: proc(win: ^Window) {
 	window := win.src.window
-	if window == nil { return }
+	if window == nil {return}
 	if .FocusOnShow in win.internal.flags {
 		ns_send(nil, window, "makeKeyAndOrderFront:", objc.id(nil))
 	}
@@ -564,17 +671,20 @@ platform_window_show :: proc(win: ^Window) {
 }
 
 platform_window_hide :: proc(win: ^Window) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	ns_send(nil, win.src.window, "setIsVisible:", objc.BOOL(false))
 }
 
 platform_window_move :: proc(win: ^Window, x, y: i32) {
 	window := win.src.window
-	if window == nil || win.src.view == nil { return }
+	if window == nil || win.src.view == nil {return}
 	frame := ns_send(objc.Rect, win.src.view, "frame")
-	content := objc.Rect{
-		origin = objc.Point{x = objc.Float(f64(x)), y = objc.Float(cocoa_y_transform(f64(y) + f64(frame.size.height) - 1.0))},
-		size   = frame.size,
+	content := objc.Rect {
+		origin = objc.Point {
+			x = objc.Float(f64(x)),
+			y = objc.Float(cocoa_y_transform(f64(y) + f64(frame.size.height) - 1.0)),
+		},
+		size = frame.size,
 	}
 	frame = ns_send(objc.Rect, window, "frameRectForContentRect:", content)
 	ns_send(nil, window, "setFrameOrigin:", objc.Point{x = frame.origin.x, y = frame.origin.y})
@@ -583,11 +693,14 @@ platform_window_move :: proc(win: ^Window, x, y: i32) {
 
 platform_window_resize :: proc(win: ^Window, w, h: i32) {
 	window := win.src.window
-	if window == nil { return }
+	if window == nil {return}
 	frame := ns_send(objc.Rect, window, "frame")
 	content := ns_send(objc.Rect, window, "contentRectForFrameRect:", frame)
 	content.origin.y += content.size.height - objc.Float(f64(h))
-	content.size = objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))}
+	content.size = objc.Size {
+		width  = objc.Float(f64(w)),
+		height = objc.Float(f64(h)),
+	}
 	frame = ns_send(objc.Rect, window, "frameRectForContentRect:", content)
 	ns_send(nil, window, "setFrame:display:", frame, objc.BOOL(true))
 	if win.src.gl_context != nil && win.src.gl_context.ctx != nil {
@@ -598,19 +711,29 @@ platform_window_resize :: proc(win: ^Window, w, h: i32) {
 }
 
 platform_window_set_aspect_ratio :: proc(win: ^Window, w, h: i32) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	rw, rh := w, h
-	if rw == 0 && rh == 0 { rw, rh = 1, 1 }
-	ns_send(nil, win.src.window, "setContentAspectRatio:", objc.Size{width = objc.Float(f64(rw)), height = objc.Float(f64(rh))})
+	if rw == 0 && rh == 0 {rw, rh = 1, 1}
+	ns_send(
+		nil,
+		win.src.window,
+		"setContentAspectRatio:",
+		objc.Size{width = objc.Float(f64(rw)), height = objc.Float(f64(rh))},
+	)
 }
 
 platform_window_set_min_size :: proc(win: ^Window, w, h: i32) {
-	if win.src.window == nil { return }
-	ns_send(nil, win.src.window, "setMinSize:", objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))})
+	if win.src.window == nil {return}
+	ns_send(
+		nil,
+		win.src.window,
+		"setMinSize:",
+		objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))},
+	)
 }
 
 platform_window_set_max_size :: proc(win: ^Window, w, h: i32) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	mw, mh := w, h
 	if mw == 0 && mh == 0 {
 		mon := platform_window_get_monitor(win)
@@ -618,21 +741,26 @@ platform_window_set_max_size :: proc(win: ^Window, w, h: i32) {
 			mw, mh = mon.mode.w, mon.mode.h
 		}
 	}
-	ns_send(nil, win.src.window, "setMaxSize:", objc.Size{width = objc.Float(f64(mw)), height = objc.Float(f64(mh))})
+	ns_send(
+		nil,
+		win.src.window,
+		"setMaxSize:",
+		objc.Size{width = objc.Float(f64(mw)), height = objc.Float(f64(mh))},
+	)
 }
 
 platform_window_maximize :: proc(win: ^Window) {
-	if win.src.window == nil || platform_window_is_maximized(win) { return }
+	if win.src.window == nil || platform_window_is_maximized(win) {return}
 	ns_send(nil, win.src.window, "zoom:", objc.id(nil))
 }
 
 platform_window_minimize :: proc(win: ^Window) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	ns_send(nil, win.src.window, "miniaturize:", objc.id(nil))
 }
 
 platform_window_restore :: proc(win: ^Window) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	if platform_window_is_maximized(win) {
 		ns_send(nil, win.src.window, "zoom:", objc.id(nil))
 	}
@@ -642,19 +770,19 @@ platform_window_restore :: proc(win: ^Window) {
 
 platform_window_focus :: proc(win: ^Window) {
 	p := &info.platform
-	if p.app == nil || win.src.window == nil { return }
+	if p.app == nil || win.src.window == nil {return}
 	objc.Application_activateIgnoringOtherApps(p.app, true)
 	ns_send(nil, win.src.window, "makeKeyWindow")
 }
 
 platform_window_raise :: proc(win: ^Window) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	ns_send(nil, win.src.window, "orderFront:", objc.id(nil))
 }
 
 platform_window_set_fullscreen :: proc(win: ^Window, fullscreen: bool) {
 	window := win.src.window
-	if window == nil { return }
+	if window == nil {return}
 
 	if fullscreen {
 		ns_send(nil, window, "orderFront:", objc.id(nil))
@@ -671,24 +799,34 @@ platform_window_set_fullscreen :: proc(win: ^Window, fullscreen: bool) {
 }
 
 platform_window_set_floating :: proc(win: ^Window, floating: bool) {
-	if win.src.window == nil { return }
-	ns_send(nil, win.src.window, "setLevel:", floating ? objc.WindowLevel.Floating : objc.WindowLevel.Normal)
+	if win.src.window == nil {return}
+	ns_send(
+		nil,
+		win.src.window,
+		"setLevel:",
+		floating ? objc.WindowLevel.Floating : objc.WindowLevel.Normal,
+	)
 }
 
 platform_window_set_opacity :: proc(win: ^Window, opacity: u8) {
 	window := win.src.window
-	if window == nil { return }
+	if window == nil {return}
 	alpha := f64(opacity) / 255.0
 	ns_send(nil, window, "setAlphaValue:", objc.Float(alpha))
 	ns_send(nil, window, "setOpaque:", objc.BOOL(opacity < 255))
 	if opacity > 0 {
-		ns_send(nil, window, "setBackgroundColor:", objc.Color_colorWithSRGBRed(0, 0, 0, objc.Float(alpha)))
+		ns_send(
+			nil,
+			window,
+			"setBackgroundColor:",
+			objc.Color_colorWithSRGBRed(0, 0, 0, objc.Float(alpha)),
+		)
 	}
 }
 
 platform_window_set_border :: proc(win: ^Window, border: bool) {
 	window := win.src.window
-	if window == nil { return }
+	if window == nil {return}
 
 	mask := uint(ns_send(objc.UInteger, window, "styleMask"))
 	if border {
@@ -702,8 +840,8 @@ platform_window_set_border :: proc(win: ^Window, border: bool) {
 	platform_window_move(win, win.x, win.y)
 }
 
-platform_window_set_name :: proc(win: ^Window, name: string) {
-	if win.src.window == nil { return }
+platform_window_set_title :: proc(win: ^Window, name: string) {
+	if win.src.window == nil {return}
 	str := ns_string(name)
 	if str != nil {
 		objc.Window_setTitle(win.src.window, str)
@@ -712,7 +850,7 @@ platform_window_set_name :: proc(win: ^Window, name: string) {
 }
 
 platform_window_set_dnd :: proc(win: ^Window, allow: bool) {
-	if win.src.view == nil { return }
+	if win.src.view == nil {return}
 	if allow {
 		register_dragged_types(win.src.view)
 	} else {
@@ -721,34 +859,63 @@ platform_window_set_dnd :: proc(win: ^Window, allow: bool) {
 }
 
 platform_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
-	if win.src.window == nil { return }
+	if win.src.window == nil {return}
 	ns_send(nil, win.src.window, "setIgnoresMouseEvents:", passthrough)
 }
 
-platform_window_set_icon_ex :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, type: Icon_Type) -> bool {
+platform_window_set_icon_ex :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	type: Icon_Flags,
+) -> bool {
 	_ = type
 	p := &info.platform
-	if p.app == nil { return false }
+	if p.app == nil {return false}
 
 	if data == nil {
 		ns_send(nil, p.app, "setApplicationIconImage:", objc.id(nil))
 		return true
 	}
-	if w <= 0 || h <= 0 { return false }
+	if w <= 0 || h <= 0 {return false}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	rep := objc.BitmapImageRep_initWithBitmapDataPlanes_bitmapFormat(
-		objc.BitmapImageRep_alloc(), nil, objc.Integer(w), objc.Integer(h),
-		8, 4, true, false, objc.AT("NSCalibratedRGBColorSpace"),
-		{.AlphaNonpremultiplied}, objc.Integer(w * 4), 32,
+		objc.BitmapImageRep_alloc(),
+		nil,
+		objc.Integer(w),
+		objc.Integer(h),
+		8,
+		4,
+		true,
+		false,
+		objc.AT("NSCalibratedRGBColorSpace"),
+		{.AlphaNonpremultiplied},
+		objc.Integer(w * 4),
+		32,
 	)
-	if rep == nil { return false }
-	mac_copy_pixels(objc_bitmap_data_ptr(rep), int(w), data, int(w),
-		int(w), int(h), .RGBA8, format, nil)
+	if rep == nil {return false}
+	mac_copy_pixels(
+		objc_bitmap_data_ptr(rep),
+		int(w),
+		data,
+		int(w),
+		int(w),
+		int(h),
+		.RGBA8,
+		format,
+		nil,
+	)
 
-	image := ns_send(^objc.Image, objc.Image_alloc(), "initWithSize:", objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))})
+	image := ns_send(
+		^objc.Image,
+		objc.Image_alloc(),
+		"initWithSize:",
+		objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))},
+	)
 	if image != nil {
 		ns_send(nil, image, "addRepresentation:", rep)
 		ns_send(nil, p.app, "setApplicationIconImage:", image)
@@ -764,25 +931,25 @@ objc_bitmap_data_ptr :: proc(rep: ^objc.BitmapImageRep) -> [^]u8 {
 }
 
 platform_window_fetch_size :: proc(win: ^Window) {
-	if win.src.view == nil { return }
+	if win.src.view == nil {return}
 	frame := ns_send(objc.Rect, win.src.view, "frame")
 	win.w = i32(frame.size.width)
 	win.h = i32(frame.size.height)
 }
 
-platform_window_get_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
-	if win.src.window == nil { return false }
+platform_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
+	if win.src.window == nil {return false}
 	p := ns_send(objc.Point, objc.Event, "mouseLocation")
 	wp := ns_send(objc.Point, win.src.window, "convertPointFromScreen:", p)
-	if x != nil { x^ = i32(wp.x) }
-	if y != nil { y^ = i32(f64(win.h) - f64(wp.y)) }
+	if x != nil {x^ = i32(wp.x)}
+	if y != nil {y^ = i32(f64(win.h) - f64(wp.y))}
 	return true
 }
 
 platform_get_global_mouse :: proc(x, y: ^i32) -> bool {
 	p := ns_send(objc.Point, objc.Event, "mouseLocation")
-	if x != nil { x^ = i32(p.x) }
-	if y != nil { y^ = i32(main_screen_height() - f64(p.y)) }
+	if x != nil {x^ = i32(p.x)}
+	if y != nil {y^ = i32(main_screen_height() - f64(p.y))}
 	return true
 }
 
@@ -799,23 +966,23 @@ platform_set_raw_mouse_mode :: proc(win: ^Window, state: bool) {
 }
 
 platform_window_is_hidden :: proc(win: ^Window) -> bool {
-	if win.src.window == nil { return true }
+	if win.src.window == nil {return true}
 	visible := ns_send(objc.BOOL, win.src.window, "isVisible")
 	return !visible && !platform_window_is_minimized(win)
 }
 
 platform_window_is_minimized :: proc(win: ^Window) -> bool {
-	if win.src.window == nil { return false }
+	if win.src.window == nil {return false}
 	return ns_send(objc.BOOL, win.src.window, "isMiniaturized")
 }
 
 platform_window_is_maximized :: proc(win: ^Window) -> bool {
-	if win.src.window == nil { return false }
+	if win.src.window == nil {return false}
 	return ns_send(objc.BOOL, win.src.window, "isZoomed")
 }
 
 platform_window_is_floating :: proc(win: ^Window) -> bool {
-	if win.src.window == nil { return false }
+	if win.src.window == nil {return false}
 	return int(ns_send(objc.Integer, win.src.window, "level")) > 0
 }
 
@@ -824,7 +991,7 @@ platform_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
 	center_y := win.y + win.h / 2
 	main_h := main_screen_height()
 	for node := info.monitors.list.head; node != nil; node = node.next {
-		if node.disconnected { continue }
+		if node.disconnected {continue}
 		m := &node.mon
 		mx, my, mw, mh := m.x, m.y, m.mode.w, m.mode.h
 		if node.platform_id2 != 0 {
@@ -839,7 +1006,7 @@ platform_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
 			return m
 		}
 	}
-	return get_primary_monitor()
+	return primary_monitor()
 }
 
 // ---------------------------------------------------------------------------
@@ -850,33 +1017,43 @@ platform_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
 update_mods :: proc(win: ^Window, flags: objc.UInteger) {
 	f := uint(flags)
 	win.internal.mod = {}
-	if f & (1 << 16) != 0 { win.internal.mod += {.CapsLock} }
-	if f & (1 << 17) != 0 { win.internal.mod += {.Shift} }
-	if f & (1 << 18) != 0 { win.internal.mod += {.Control} }
-	if f & (1 << 19) != 0 { win.internal.mod += {.Alt} }
-	if f & (1 << 20) != 0 { win.internal.mod += {.Super} }
-	if f & (1 << 21) != 0 { win.internal.mod += {.NumLock} }
+	if f & (1 << 16) != 0 {win.internal.mod += {.CapsLock}}
+	if f & (1 << 17) != 0 {win.internal.mod += {.Shift}}
+	if f & (1 << 18) != 0 {win.internal.mod += {.Control}}
+	if f & (1 << 19) != 0 {win.internal.mod += {.Alt}}
+	if f & (1 << 20) != 0 {win.internal.mod += {.Super}}
+	if f & (1 << 21) != 0 {win.internal.mod += {.NumLock}}
 }
 
 @(private = "file")
 modifier_bit :: proc(key: Key) -> uint {
-#partial switch key {
-	case .CapsLock:              return 1 << 16
-	case .ShiftL, .ShiftR:       return 1 << 17
-	case .ControlL, .ControlR:   return 1 << 18
-	case .AltL, .AltR:           return 1 << 19
-	case .SuperL, .SuperR:       return 1 << 20
-	case:                        return 0
+	#partial switch key {
+	case .CapsLock:
+		return 1 << 16
+	case .ShiftL, .ShiftR:
+		return 1 << 17
+	case .ControlL, .ControlR:
+		return 1 << 18
+	case .AltL, .AltR:
+		return 1 << 19
+	case .SuperL, .SuperR:
+		return 1 << 20
+	case:
+		return 0
 	}
 }
 
 @(private = "file")
 mouse_button_from_number :: proc(n: uint) -> Mouse_Button {
 	switch n {
-	case 0: return .Left
-	case 1: return .Right
-	case 2: return .Middle
-	case:  return Mouse_Button(u8(Mouse_Button.Misc1) + u8(min(n - 3, 4)))
+	case 0:
+		return .Left
+	case 1:
+		return .Right
+	case 2:
+		return .Middle
+	case:
+		return Mouse_Button(u8(Mouse_Button.Misc1) + u8(min(n - 3, 4)))
 	}
 }
 
@@ -888,7 +1065,7 @@ view_draw_rect :: proc "c" (self: objc.id, cmd: objc.SEL, rect: objc.Rect) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	x := i32(rect.origin.x)
 	y := i32(f64(win.h) - f64(rect.origin.y) - f64(rect.size.height))
 	window_refresh_callback(win, x, y, i32(rect.size.width), i32(rect.size.height))
@@ -905,7 +1082,7 @@ view_update_layer :: proc "c" (self: objc.id, cmd: objc.SEL) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	window_refresh_callback(win, 0, 0, win.w, win.h)
 }
 
@@ -913,7 +1090,7 @@ view_did_change_backing_properties :: proc "c" (self: objc.id, cmd: objc.SEL) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	mon := platform_window_get_monitor(win)
 	if mon != nil {
 		scale_updated_callback(win, mon.scale_x, mon.scale_y)
@@ -924,7 +1101,7 @@ view_update_tracking_areas :: proc "c" (self: objc.id, cmd: objc.SEL) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 
 	old: rawptr
 	objc.object_getInstanceVariable(self, "tracking_area", &old)
@@ -937,9 +1114,15 @@ view_update_tracking_areas :: proc "c" (self: objc.id, cmd: objc.SEL) {
 
 	bounds := ns_send(objc.Rect, (^objc.Object)(self), "bounds")
 	area := ns_send(^TrackingArea, TrackingArea, "alloc")
-	area = ns_send(^TrackingArea, area,
+	area = ns_send(
+		^TrackingArea,
+		area,
 		"initWithRect:options:owner:userInfo:",
-		bounds, objc.UInteger(tracking_area_options), self, objc.id(nil))
+		bounds,
+		objc.UInteger(tracking_area_options),
+		self,
+		objc.id(nil),
+	)
 	if area != nil {
 		ns_send(nil, (^objc.Object)(self), "addTrackingArea:", area)
 		objc.object_setInstanceVariable(self, "tracking_area", rawptr(area))
@@ -962,14 +1145,18 @@ view_accepts_first_mouse :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.
 	return true
 }
 
-view_perform_key_equivalent :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) -> objc.BOOL {
+view_perform_key_equivalent :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	event: objc.id,
+) -> objc.BOOL {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return false }
+	if win == nil {return false}
 
 	update_mods(win, ns_send(objc.UInteger, (^objc.Event)(event), "modifierFlags"))
-	key := api_key_to_wind(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
+	key := key_from_api(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
 	repeat := is_key_down(key)
 
 	if .Control in win.internal.mod && (key == .Tab || key == .Escape) {
@@ -987,7 +1174,7 @@ view_mouse_down :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	button := ns_send(objc.UInteger, (^objc.Event)(event), "buttonNumber")
 	mouse_button_callback(win, mouse_button_from_number(uint(button)), true)
 }
@@ -996,7 +1183,7 @@ view_mouse_up :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	button := ns_send(objc.UInteger, (^objc.Event)(event), "buttonNumber")
 	mouse_button_callback(win, mouse_button_from_number(uint(button)), false)
 }
@@ -1005,7 +1192,7 @@ view_mouse_moved :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	p := ns_send(objc.Point, (^objc.Event)(event), "locationInWindow")
 	dx := ns_send(objc.Float, (^objc.Event)(event), "deltaX")
 	dy := ns_send(objc.Float, (^objc.Event)(event), "deltaY")
@@ -1017,7 +1204,7 @@ view_scroll_wheel :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	dx := ns_send(objc.Float, (^objc.Event)(event), "scrollingDeltaX")
 	dy := ns_send(objc.Float, (^objc.Event)(event), "scrollingDeltaY")
 	if ns_send(objc.BOOL, (^objc.Event)(event), "hasPreciseScrollingDeltas") {
@@ -1031,7 +1218,7 @@ view_mouse_entered :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	p := ns_send(objc.Point, (^objc.Event)(event), "locationInWindow")
 	mouse_notify_callback(win, i32(p.x), i32(f64(win.h) - f64(p.y)), true)
 }
@@ -1041,7 +1228,7 @@ view_mouse_exited :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	_ = cmd
 	_ = event
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	mouse_notify_callback(win, win.internal.last_mouse_x, win.internal.last_mouse_y, false)
 }
 
@@ -1049,17 +1236,17 @@ view_key_down :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 
 	update_mods(win, ns_send(objc.UInteger, (^objc.Event)(event), "modifierFlags"))
-	key := api_key_to_wind(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
+	key := key_from_api(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
 	repeat := is_key_down(key)
 	key_callback(win, key, win.internal.mod, repeat, true)
 
 	chars := ns_send(^objc.String, (^objc.Event)(event), "charactersIgnoringModifiers")
-	if chars == nil { return }
+	if chars == nil {return}
 	str := ns_send(cstring, chars, "UTF8String")
-	if str == nil { return }
+	if str == nil {return}
 	bytes := string(str)
 	for len(bytes) > 0 {
 		r, size := utf8.decode_rune(bytes)
@@ -1072,10 +1259,10 @@ view_key_up :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 
 	update_mods(win, ns_send(objc.UInteger, (^objc.Event)(event), "modifierFlags"))
-	key := api_key_to_wind(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
+	key := key_from_api(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
 	key_callback(win, key, win.internal.mod, false, false)
 }
 
@@ -1083,13 +1270,13 @@ view_flags_changed :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 
 	flags := ns_send(objc.UInteger, (^objc.Event)(event), "modifierFlags")
 	update_mods(win, flags)
 
-	key := api_key_to_wind(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
-	if key == .Null { return }
+	key := key_from_api(u32(ns_send(c.uint16_t, (^objc.Event)(event), "keyCode")))
+	if key == .None {return}
 	bit := modifier_bit(key)
 	pressed := bit != 0 && !is_key_down(key)
 	repeat := false
@@ -1106,21 +1293,29 @@ drag_point :: proc(win: ^Window, sender: objc.id) -> (x, y: i32) {
 	return i32(p.x), i32(f64(win.h) - f64(p.y))
 }
 
-view_dragging_entered :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.UInteger {
+view_dragging_entered :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.UInteger {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return 0 }
+	if win == nil {return 0}
 	x, y := drag_point(win, sender)
 	data_drag_callback(win, .File, .Enter, x, y)
 	return 1 // NSDragOperationCopy
 }
 
-view_dragging_updated :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.UInteger {
+view_dragging_updated :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.UInteger {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return 0 }
+	if win == nil {return 0}
 	x, y := drag_point(win, sender)
 	data_drag_callback(win, .File, .Move, x, y)
 	return 1
@@ -1130,28 +1325,36 @@ view_dragging_exited :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id)
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	x, y := drag_point(win, sender)
 	data_drag_callback(win, .File, .Exit, x, y)
 }
 
-view_prepare_for_drag_operation :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.BOOL {
+view_prepare_for_drag_operation :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.BOOL {
 	context = runtime.default_context()
 	_ = cmd
 	_ = sender
 	win := get_window_ivar(self)
-	if win == nil { return false }
+	if win == nil {return false}
 	return .Allow_DND in win.internal.flags
 }
 
-view_perform_drag_operation :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.BOOL {
+view_perform_drag_operation :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.BOOL {
 	context = runtime.default_context()
 	_ = cmd
 	win := get_window_ivar(self)
-	if win == nil { return false }
+	if win == nil {return false}
 
 	pb := ns_send(^objc.Object, (^objc.Object)(sender), "draggingPasteboard")
-	if pb == nil { return false }
+	if pb == nil {return false}
 	handled := false
 
 	types := ns_send(^objc.Object, pb, "types")
@@ -1166,11 +1369,16 @@ view_perform_drag_operation :: proc "c" (self: objc.id, cmd: objc.SEL, sender: o
 					data_drop_callback(win, path, uint(length) + 1, .File)
 					handled = true
 				}
-			} else if ns_send(objc.BOOL, plist, "isKindOfClass:", objc.objc_lookUpClass("NSArray")) {
+			} else if ns_send(
+				objc.BOOL,
+				plist,
+				"isKindOfClass:",
+				objc.objc_lookUpClass("NSArray"),
+			) {
 				count := ns_send(objc.UInteger, plist, "count")
 				for i in 0 ..< int(count) {
 					item := ns_send(^objc.Object, plist, "objectAtIndex:", objc.UInteger(i))
-					if item == nil { continue }
+					if item == nil {continue}
 					path := ns_send(cstring, item, "UTF8String")
 					length := ns_send(objc.UInteger, item, "length")
 					if path != nil {
@@ -1185,7 +1393,12 @@ view_perform_drag_operation :: proc "c" (self: objc.id, cmd: objc.SEL, sender: o
 	text := ns_send(^objc.String, pb, "stringForType:", objc.AT("public.utf8-plain-text"))
 	if text != nil {
 		str := ns_send(cstring, text, "UTF8String")
-		length := ns_send(objc.UInteger, text, "lengthOfBytesUsingEncoding:", objc.UInteger(objc.StringEncoding.UTF8))
+		length := ns_send(
+			objc.UInteger,
+			text,
+			"lengthOfBytesUsingEncoding:",
+			objc.UInteger(objc.StringEncoding.UTF8),
+		)
 		if str != nil {
 			data_drop_callback(win, str, uint(length), .Text)
 			handled = true
@@ -1221,10 +1434,10 @@ delegate_window_did_resize :: proc "c" (self: objc.id, cmd: objc.SEL, notificati
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil || win.src.view == nil { return }
+	if win == nil || win.src.view == nil {return}
 
 	frame := ns_send(objc.Rect, win.src.view, "frame")
-	if frame.size.width == 0 || frame.size.height == 0 { return }
+	if frame.size.width == 0 || frame.size.height == 0 {return}
 	win.w = i32(frame.size.width)
 	win.h = i32(frame.size.height)
 	update_metal_layer(win)
@@ -1242,7 +1455,7 @@ delegate_window_did_move :: proc "c" (self: objc.id, cmd: objc.SEL, notification
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil || win.src.window == nil { return }
+	if win == nil || win.src.window == nil {return}
 
 	frame := ns_send(objc.Rect, win.src.window, "frame")
 	content := ns_send(objc.Rect, win.src.window, "contentRectForFrameRect:", frame)
@@ -1255,16 +1468,20 @@ delegate_window_did_miniaturize :: proc "c" (self: objc.id, cmd: objc.SEL, notif
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	window_minimized_callback(win)
 }
 
-delegate_window_did_deminiaturize :: proc "c" (self: objc.id, cmd: objc.SEL, notification: objc.id) {
+delegate_window_did_deminiaturize :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	notification: objc.id,
+) {
 	context = runtime.default_context()
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	window_restored_callback(win, win.x, win.y, win.w, win.h)
 }
 
@@ -1273,7 +1490,7 @@ delegate_window_did_become_key :: proc "c" (self: objc.id, cmd: objc.SEL, notifi
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	window_focus_callback(win, true)
 }
 
@@ -1282,16 +1499,20 @@ delegate_window_did_resign_key :: proc "c" (self: objc.id, cmd: objc.SEL, notifi
 	_ = cmd
 	_ = notification
 	win := get_window_ivar(self)
-	if win == nil { return }
+	if win == nil {return}
 	window_focus_callback(win, false)
 }
 
-delegate_window_should_close :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.BOOL {
+delegate_window_should_close :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.BOOL {
 	context = runtime.default_context()
 	_ = cmd
 	_ = sender
 	win := get_window_ivar(self)
-	if win == nil { return true }
+	if win == nil {return true}
 	window_close_callback(win)
 	return false
 }
@@ -1300,7 +1521,11 @@ delegate_window_should_close :: proc "c" (self: objc.id, cmd: objc.SEL, sender: 
 // NSApplicationDelegate callbacks
 // ---------------------------------------------------------------------------
 
-app_did_change_screen_parameters :: proc "c" (self: objc.id, cmd: objc.SEL, notification: objc.id) {
+app_did_change_screen_parameters :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	notification: objc.id,
+) {
 	context = runtime.default_context()
 	_ = self
 	_ = cmd
@@ -1308,7 +1533,11 @@ app_did_change_screen_parameters :: proc "c" (self: objc.id, cmd: objc.SEL, noti
 	platform_poll_monitors()
 }
 
-app_should_terminate :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id) -> objc.ApplicationTerminateReply {
+app_should_terminate :: proc "c" (
+	self: objc.id,
+	cmd: objc.SEL,
+	sender: objc.id,
+) -> objc.ApplicationTerminateReply {
 	context = runtime.default_context()
 	_ = self
 	_ = cmd
@@ -1325,23 +1554,29 @@ app_should_terminate :: proc "c" (self: objc.id, cmd: objc.SEL, sender: objc.id)
 
 @(private = "file")
 is_stop_event :: proc(e: ^objc.Event) -> bool {
-	if e == nil { return false }
+	if e == nil {return false}
 	t := ns_send(objc.UInteger, e, "type")
-	if uint(t) != uint(objc.EventType.ApplicationDefined) { return false }
+	if uint(t) != uint(objc.EventType.ApplicationDefined) {return false}
 	return ns_send(i16, e, "subtype") == 1
 }
 
 platform_poll_events :: proc() {
 	reset_prev_state()
 	p := &info.platform
-	if p.app == nil { return }
+	if p.app == nil {return}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	for {
-		e := objc.Application_nextEventMatchingMask(p.app, objc.EventMaskAny, nil, objc.DefaultRunLoopMode, true)
-		if e == nil { break }
+		e := objc.Application_nextEventMatchingMask(
+			p.app,
+			objc.EventMaskAny,
+			nil,
+			objc.DefaultRunLoopMode,
+			true,
+		)
+		if e == nil {break}
 		if is_stop_event(e) {
 			p.stop_flag = false
 			continue
@@ -1352,21 +1587,29 @@ platform_poll_events :: proc() {
 
 platform_wait_for_event :: proc(wait_ms: i32) {
 	p := &info.platform
-	if p.app == nil { return }
+	if p.app == nil {return}
 
-	if wait_ms == 0 { return }
+	if wait_ms == 0 {return}
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	expiration: ^objc.Date
 	if wait_ms < 0 {
 		expiration = objc.Date_distantFuture()
 	} else {
-		expiration = objc.Date_dateWithTimeIntervalSinceNow(objc.TimeInterval(f64(wait_ms) / 1000.0))
+		expiration = objc.Date_dateWithTimeIntervalSinceNow(
+			objc.TimeInterval(f64(wait_ms) / 1000.0),
+		)
 	}
 
-	e := objc.Application_nextEventMatchingMask(p.app, objc.EventMaskAny, expiration, objc.DefaultRunLoopMode, true)
-	if e == nil { return }
+	e := objc.Application_nextEventMatchingMask(
+		p.app,
+		objc.EventMaskAny,
+		expiration,
+		objc.DefaultRunLoopMode,
+		true,
+	)
+	if e == nil {return}
 	if is_stop_event(e) {
 		p.stop_flag = false
 		return
@@ -1385,12 +1628,22 @@ platform_wait_for_event :: proc(wait_ms: i32) {
 platform_stop_check_events :: proc() {
 	p := &info.platform
 	p.stop_flag = true
-	if p.app == nil { return }
+	if p.app == nil {return}
 
-	e := ns_send(^objc.Event, objc.Event,
+	e := ns_send(
+		^objc.Event,
+		objc.Event,
 		"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
-		objc.UInteger(objc.EventType.ApplicationDefined), objc.Point{0, 0}, objc.UInteger(0),
-		f64(0), objc.Integer(0), objc.id(nil), i16(1), objc.Integer(0), objc.Integer(0))
+		objc.UInteger(objc.EventType.ApplicationDefined),
+		objc.Point{0, 0},
+		objc.UInteger(0),
+		f64(0),
+		objc.Integer(0),
+		objc.id(nil),
+		i16(1),
+		objc.Integer(0),
+		objc.Integer(0),
+	)
 	if e != nil {
 		objc.Application_postEvent(p.app, e, true)
 	}
@@ -1400,53 +1653,62 @@ platform_stop_check_events :: proc() {
 // Clipboard
 // ---------------------------------------------------------------------------
 
-platform_write_clipboard :: proc(data: ^Data_Transfer) -> bool {
-	if data == nil || data.data == nil { return false }
+platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
+	if len(data.data) == 0 {return false}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	pb := ns_send(^objc.Pasteboard, objc.Pasteboard, "generalPasteboard")
-	if pb == nil { return false }
+	if pb == nil {return false}
 
 	types := [1]^objc.Object{objc.AT("public.utf8-plain-text")}
 	arr := objc.Array_initWithObjects(objc.Array_alloc(), &types[0], objc.UInteger(len(types)))
-	if arr == nil { return false }
+	if arr == nil {return false}
 	defer ns_send(nil, arr, "release")
 	ns_send(nil, pb, "declareTypes:owner:", arr, objc.id(nil))
 
-	length := data.length
-	if length > 0 && ([^]u8)(data.data)[length - 1] == 0 { length -= 1 }
-	str := ns_send(^objc.String, objc.String_alloc(), "initWithBytes:length:encoding:",
-		rawptr(data.data), objc.UInteger(length), objc.StringEncoding.UTF8)
-	if str == nil { return false }
+	length := len(data.data)
+	if length > 0 && data.data[length - 1] == 0 {length -= 1}
+	str := ns_send(
+		^objc.String,
+		objc.String_alloc(),
+		"initWithBytes:length:encoding:",
+		rawptr(raw_data(data.data)),
+		objc.UInteger(length),
+		objc.StringEncoding.UTF8,
+	)
+	if str == nil {return false}
 	defer ns_send(nil, str, "release")
 
 	return ns_send(objc.BOOL, pb, "setString:forType:", str, objc.AT("public.utf8-plain-text"))
 }
 
-platform_read_clipboard_ptr :: proc(requested: Data_Transfer_Type, buffer: [^]u8, capacity: uint, data: ^Data_Transfer) -> bool {
-	if data == nil { return false }
+platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
 	_ = requested
 
 	pb := ns_send(^objc.Pasteboard, objc.Pasteboard, "generalPasteboard")
-	if pb == nil { return false }
+	if pb == nil {return {}, false}
 	str := ns_send(^objc.String, pb, "stringForType:", objc.AT("public.utf8-plain-text"))
-	if str == nil { return false }
+	if str == nil {return {}, false}
 
-	length := uint(ns_send(objc.UInteger, str, "lengthOfBytesUsingEncoding:", objc.UInteger(objc.StringEncoding.UTF8)))
+	length := uint(
+		ns_send(
+			objc.UInteger,
+			str,
+			"lengthOfBytesUsingEncoding:",
+			objc.UInteger(objc.StringEncoding.UTF8),
+		),
+	)
 	ptr := ns_send(cstring, str, "UTF8String")
-	if ptr == nil { return false }
+	if ptr == nil {return {}, false}
 
-	data.type = .Text
-	data.length = length
-	if buffer != nil && capacity > 0 {
-		n := min(capacity, length)
-		for i in 0 ..< int(n) { buffer[i] = ([^]u8)(ptr)[i] }
-		if n < capacity { buffer[n] = 0 } else { buffer[capacity - 1] = 0 }
-		data.data = cstring(buffer)
+	out := Transfer_Data {
+		type = .Text,
+		data = make([]u8, int(length)),
 	}
-	return true
+	for i in 0 ..< int(length) {out.data[i] = ([^]u8)(ptr)[i]}
+	return out, true
 }
 
 // ---------------------------------------------------------------------------
@@ -1457,17 +1719,21 @@ platform_read_clipboard_ptr :: proc(requested: Data_Transfer_Type, buffer: [^]u8
 mac_read_pixel :: proc(data: [^]u8, i: int, format: Format, out: ^[4]u8) {
 	switch format {
 	case .RGB8:
-		out[0], out[1], out[2], out[3] = data[i*3], data[i*3+1], data[i*3+2], 255
+		out[0], out[1], out[2], out[3] = data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255
 	case .BGR8:
-		out[0], out[1], out[2], out[3] = data[i*3+2], data[i*3+1], data[i*3], 255
+		out[0], out[1], out[2], out[3] = data[i * 3 + 2], data[i * 3 + 1], data[i * 3], 255
 	case .RGBA8:
-		out[0], out[1], out[2], out[3] = data[i*4], data[i*4+1], data[i*4+2], data[i*4+3]
+		out[0], out[1], out[2], out[3] =
+			data[i * 4], data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3]
 	case .ARGB8:
-		out[0], out[1], out[2], out[3] = data[i*4+1], data[i*4+2], data[i*4+3], data[i*4]
+		out[0], out[1], out[2], out[3] =
+			data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3], data[i * 4]
 	case .BGRA8:
-		out[0], out[1], out[2], out[3] = data[i*4+2], data[i*4+1], data[i*4], data[i*4+3]
+		out[0], out[1], out[2], out[3] =
+			data[i * 4 + 2], data[i * 4 + 1], data[i * 4], data[i * 4 + 3]
 	case .ABGR8:
-		out[0], out[1], out[2], out[3] = data[i*4+3], data[i*4+2], data[i*4+1], data[i*4]
+		out[0], out[1], out[2], out[3] =
+			data[i * 4 + 3], data[i * 4 + 2], data[i * 4 + 1], data[i * 4]
 	case .Count:
 		out^ = {0, 0, 0, 0}
 	}
@@ -1477,17 +1743,17 @@ mac_read_pixel :: proc(data: [^]u8, i: int, format: Format, out: ^[4]u8) {
 mac_write_pixel :: proc(dest: [^]u8, i: int, format: Format, px: [4]u8) {
 	switch format {
 	case .RGB8:
-		dest[i*3], dest[i*3+1], dest[i*3+2] = px[0], px[1], px[2]
+		dest[i * 3], dest[i * 3 + 1], dest[i * 3 + 2] = px[0], px[1], px[2]
 	case .BGR8:
-		dest[i*3], dest[i*3+1], dest[i*3+2] = px[2], px[1], px[0]
+		dest[i * 3], dest[i * 3 + 1], dest[i * 3 + 2] = px[2], px[1], px[0]
 	case .RGBA8:
-		dest[i*4], dest[i*4+1], dest[i*4+2], dest[i*4+3] = px[0], px[1], px[2], px[3]
+		dest[i * 4], dest[i * 4 + 1], dest[i * 4 + 2], dest[i * 4 + 3] = px[0], px[1], px[2], px[3]
 	case .ARGB8:
-		dest[i*4], dest[i*4+1], dest[i*4+2], dest[i*4+3] = px[3], px[0], px[1], px[2]
+		dest[i * 4], dest[i * 4 + 1], dest[i * 4 + 2], dest[i * 4 + 3] = px[3], px[0], px[1], px[2]
 	case .BGRA8:
-		dest[i*4], dest[i*4+1], dest[i*4+2], dest[i*4+3] = px[2], px[1], px[0], px[3]
+		dest[i * 4], dest[i * 4 + 1], dest[i * 4 + 2], dest[i * 4 + 3] = px[2], px[1], px[0], px[3]
 	case .ABGR8:
-		dest[i*4], dest[i*4+1], dest[i*4+2], dest[i*4+3] = px[3], px[2], px[1], px[0]
+		dest[i * 4], dest[i * 4 + 1], dest[i * 4 + 2], dest[i * 4 + 3] = px[3], px[2], px[1], px[0]
 	case .Count:
 	}
 }
@@ -1495,38 +1761,53 @@ mac_write_pixel :: proc(dest: [^]u8, i: int, format: Format, px: [4]u8) {
 @(private = "file")
 mac_layout :: proc(f: Format) -> Color_Layout {
 	switch f {
-	case .RGB8:  return {0, 1, 2, -1, 3}
-	case .BGR8:  return {2, 1, 0, -1, 3}
-	case .RGBA8: return {0, 1, 2, 3, 4}
-	case .ARGB8: return {1, 2, 3, 0, 4}
-	case .BGRA8: return {2, 1, 0, 3, 4}
-	case .ABGR8: return {3, 2, 1, 0, 4}
-	case .Count: return {0, 0, 0, 0, 0}
+	case .RGB8:
+		return {0, 1, 2, -1, 3}
+	case .BGR8:
+		return {2, 1, 0, -1, 3}
+	case .RGBA8:
+		return {0, 1, 2, 3, 4}
+	case .ARGB8:
+		return {1, 2, 3, 0, 4}
+	case .BGRA8:
+		return {2, 1, 0, 3, 4}
+	case .ABGR8:
+		return {3, 2, 1, 0, 4}
+	case .Count:
+		return {0, 0, 0, 0, 0}
 	}
 	return {0, 0, 0, 0, 0}
 }
 
 @(private = "file")
 mac_copy_pixels :: proc(
-	dest: [^]u8, dest_stride: int,
-	src: [^]u8, src_stride: int,
+	dest: [^]u8,
+	dest_stride: int,
+	src: []u8,
+	src_stride: int,
 	w, h: int,
 	dest_format, src_format: Format,
-	convert: Convert_Image_Data_Func,
+	convert: Image_Convert_Func,
 ) {
-	if dest == nil || src == nil || w <= 0 || h <= 0 { return }
+	if dest == nil || len(src) == 0 || w <= 0 || h <= 0 {return}
 
 	if convert != nil && dest_stride == w && src_stride == w {
 		sl := mac_layout(src_format)
 		dl := mac_layout(dest_format)
-		convert(dest, src, &sl, &dl, uint(w * h))
+		convert(
+			dest[:uint(w * h) * uint(dl.channels)],
+			src[:uint(w * h) * uint(sl.channels)],
+			sl,
+			dl,
+			uint(w * h),
+		)
 		return
 	}
 
 	for row in 0 ..< h {
 		for col in 0 ..< w {
 			px: [4]u8
-			mac_read_pixel(src, row * src_stride + col, src_format, &px)
+			mac_read_pixel(raw_data(src), row * src_stride + col, src_format, &px)
 			mac_write_pixel(dest, row * dest_stride + col, dest_format, px)
 		}
 	}
@@ -1536,56 +1817,89 @@ mac_copy_pixels :: proc(
 // Surfaces
 // ---------------------------------------------------------------------------
 
-platform_native_format :: proc() -> Format { return .RGBA8 }
+platform_native_format :: proc() -> Format {return .RGBA8}
 
-platform_window_create_surface_ptr :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_window_create_surface_ptr :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	_ = win
-	if surface == nil || w <= 0 || h <= 0 { return false }
+	if surface == nil || w <= 0 || h <= 0 {return false}
 	surface.data = data
 	surface.w, surface.h = w, h
 	surface.format = format
-	surface.native.buffer = wind_alloc_bytes(uint(w * h * 4))
-	if surface.native.buffer == nil { return false }
+	surface.native.buffer = _alloc_bytes(uint(w * h * 4))
+	if surface.native.buffer == nil {return false}
 	surface.native.format = .RGBA8
 	return true
 }
 
-platform_create_surface_ptr :: proc(data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_create_surface_ptr :: proc(
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	return platform_window_create_surface_ptr(info.root, data, w, h, format, surface)
 }
 
 platform_window_blit_surface :: proc(win: ^Window, surface: ^Surface) {
-	if win == nil || surface == nil || win.src.view == nil { return }
+	if win == nil || surface == nil || win.src.view == nil {return}
 
 	min_w := min(win.w, surface.w)
 	min_h := min(win.h, surface.h)
-	if min_w <= 0 || min_h <= 0 { return }
+	if min_w <= 0 || min_h <= 0 {return}
 
 	scale := f32(1)
 	mon := platform_window_get_monitor(win)
-	if mon != nil { scale = mon.pixel_ratio }
+	if mon != nil {scale = mon.pixel_ratio}
 
 	px_w := min(i32(f32(min_w) * scale), surface.w)
 	px_h := min(i32(f32(min_h) * scale), surface.h)
-	if px_w <= 0 || px_h <= 0 { return }
+	if px_w <= 0 || px_h <= 0 {return}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	rep := objc.BitmapImageRep_initWithBitmapDataPlanes_bitmapFormat(
-		objc.BitmapImageRep_alloc(), nil, objc.Integer(px_w), objc.Integer(px_h),
-		8, 4, true, false, objc.AT("NSDeviceRGBColorSpace"),
-		{.AlphaNonpremultiplied}, objc.Integer(px_w * 4), 32,
+		objc.BitmapImageRep_alloc(),
+		nil,
+		objc.Integer(px_w),
+		objc.Integer(px_h),
+		8,
+		4,
+		true,
+		false,
+		objc.AT("NSDeviceRGBColorSpace"),
+		{.AlphaNonpremultiplied},
+		objc.Integer(px_w * 4),
+		32,
 	)
-	if rep == nil { return }
+	if rep == nil {return}
 	defer ns_send(nil, rep, "release")
 
-	mac_copy_pixels(objc_bitmap_data_ptr(rep), int(px_w), surface.data, int(surface.w),
-		int(px_w), int(px_h), .RGBA8, surface.format, surface.convert_func)
+	mac_copy_pixels(
+		objc_bitmap_data_ptr(rep),
+		int(px_w),
+		surface.data,
+		int(surface.w),
+		int(px_w),
+		int(px_h),
+		.RGBA8,
+		surface.format,
+		surface.convert_func,
+	)
 
-	image := ns_send(^objc.Image, objc.Image_alloc(), "initWithSize:",
-		objc.Size{width = objc.Float(f64(px_w)), height = objc.Float(f64(px_h))})
-	if image == nil { return }
+	image := ns_send(
+		^objc.Image,
+		objc.Image_alloc(),
+		"initWithSize:",
+		objc.Size{width = objc.Float(f64(px_w)), height = objc.Float(f64(px_h))},
+	)
+	if image == nil {return}
 	defer ns_send(nil, image, "release")
 	ns_send(nil, image, "addRepresentation:", rep)
 
@@ -1597,9 +1911,9 @@ platform_window_blit_surface :: proc(win: ^Window, surface: ^Surface) {
 }
 
 platform_surface_free_ptr :: proc(surface: ^Surface) {
-	if surface == nil { return }
+	if surface == nil {return}
 	if surface.native.buffer != nil {
-		wind_free(surface.native.buffer)
+		free(surface.native.buffer)
 		surface.native.buffer = nil
 	}
 	if surface.native.rep != nil {
@@ -1609,11 +1923,11 @@ platform_surface_free_ptr :: proc(surface: ^Surface) {
 }
 
 // ---------------------------------------------------------------------------
-// Mouse cursors
+// Cursor cursors
 // ---------------------------------------------------------------------------
 
 @(private = "file")
-standard_cursor :: proc(icon: Mouse_Icon) -> ^objc.Cursor {
+standard_cursor :: proc(icon: Cursor_Shape) -> ^objc.Cursor {
 	switch icon {
 	case .Normal, .Arrow, .Wait, .Progress, .Count:
 		return ns_send(^objc.Cursor, objc.Cursor, "arrowCursor")
@@ -1628,14 +1942,22 @@ standard_cursor :: proc(icon: Mouse_Icon) -> ^objc.Cursor {
 	case .ResizeNS, .ResizeN, .ResizeS:
 		return ns_send(^objc.Cursor, objc.Cursor, "resizeUpDownCursor")
 	case .ResizeNWSE, .ResizeNW, .ResizeSE:
-		if ns_send(objc.BOOL, objc.Cursor, "respondsToSelector:",
-			objc.sel_registerName("_windowResizeNorthWestSouthEastCursor")) {
+		if ns_send(
+			objc.BOOL,
+			objc.Cursor,
+			"respondsToSelector:",
+			objc.sel_registerName("_windowResizeNorthWestSouthEastCursor"),
+		) {
 			return ns_send(^objc.Cursor, objc.Cursor, "_windowResizeNorthWestSouthEastCursor")
 		}
 		return ns_send(^objc.Cursor, objc.Cursor, "crosshairCursor")
 	case .ResizeNESW, .ResizeNE, .ResizeSW:
-		if ns_send(objc.BOOL, objc.Cursor, "respondsToSelector:",
-			objc.sel_registerName("_windowResizeNorthEastSouthWestCursor")) {
+		if ns_send(
+			objc.BOOL,
+			objc.Cursor,
+			"respondsToSelector:",
+			objc.sel_registerName("_windowResizeNorthEastSouthWestCursor"),
+		) {
 			return ns_send(^objc.Cursor, objc.Cursor, "_windowResizeNorthEastSouthWestCursor")
 		}
 		return ns_send(^objc.Cursor, objc.Cursor, "crosshairCursor")
@@ -1647,66 +1969,97 @@ standard_cursor :: proc(icon: Mouse_Icon) -> ^objc.Cursor {
 	return ns_send(^objc.Cursor, objc.Cursor, "arrowCursor")
 }
 
-platform_create_mouse_standard :: proc(icon: Mouse_Icon) -> ^Mouse {
+platform_create_cursor_standard :: proc(icon: Cursor_Shape) -> ^Cursor {
 	cursor := standard_cursor(icon)
-	if cursor == nil { return nil }
+	if cursor == nil {return nil}
 	ns_send(nil, cursor, "retain")
-	m := wind_alloc(Mouse)
-	m^ = Mouse(uintptr(cursor))
+	m := new(Cursor)
+	m^ = Cursor(uintptr(cursor))
 	return m
 }
 
-platform_create_mouse :: proc(data: [^]u8, w, h: i32, format: Format) -> ^Mouse {
-	if data == nil || w <= 0 || h <= 0 { return nil }
+platform_create_cursor :: proc(data: []u8, w, h: i32, format: Format) -> ^Cursor {
+	if data == nil || w <= 0 || h <= 0 {return nil}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	rep := objc.BitmapImageRep_initWithBitmapDataPlanes_bitmapFormat(
-		objc.BitmapImageRep_alloc(), nil, objc.Integer(w), objc.Integer(h),
-		8, 4, true, false, objc.AT("NSCalibratedRGBColorSpace"),
-		{.AlphaNonpremultiplied}, objc.Integer(w * 4), 32,
+		objc.BitmapImageRep_alloc(),
+		nil,
+		objc.Integer(w),
+		objc.Integer(h),
+		8,
+		4,
+		true,
+		false,
+		objc.AT("NSCalibratedRGBColorSpace"),
+		{.AlphaNonpremultiplied},
+		objc.Integer(w * 4),
+		32,
 	)
-	if rep == nil { return nil }
+	if rep == nil {return nil}
 	defer ns_send(nil, rep, "release")
-	mac_copy_pixels(objc_bitmap_data_ptr(rep), int(w), data, int(w), int(w), int(h), .RGBA8, format, nil)
+	mac_copy_pixels(
+		objc_bitmap_data_ptr(rep),
+		int(w),
+		data,
+		int(w),
+		int(w),
+		int(h),
+		.RGBA8,
+		format,
+		nil,
+	)
 
-	image := ns_send(^objc.Image, objc.Image_alloc(), "initWithSize:",
-		objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))})
-	if image == nil { return nil }
+	image := ns_send(
+		^objc.Image,
+		objc.Image_alloc(),
+		"initWithSize:",
+		objc.Size{width = objc.Float(f64(w)), height = objc.Float(f64(h))},
+	)
+	if image == nil {return nil}
 	defer ns_send(nil, image, "release")
 	ns_send(nil, image, "addRepresentation:", rep)
 
-	cursor := ns_send(^objc.Cursor, objc.Cursor_alloc(), "initWithImage:hotSpot:", image, objc.Point{0, 0})
-	if cursor == nil { return nil }
+	cursor := ns_send(
+		^objc.Cursor,
+		objc.Cursor_alloc(),
+		"initWithImage:hotSpot:",
+		image,
+		objc.Point{0, 0},
+	)
+	if cursor == nil {return nil}
 
-	m := wind_alloc(Mouse)
-	m^ = Mouse(uintptr(cursor))
+	m := new(Cursor)
+	m^ = Cursor(uintptr(cursor))
 	return m
 }
 
-platform_free_mouse :: proc(mouse: ^Mouse) {
-	if mouse == nil || mouse^ == 0 { return }
+platform_free_cursor :: proc(mouse: ^Cursor) {
+	if mouse == nil || mouse^ == 0 {return}
 	ns_send(nil, (^objc.Cursor)(uintptr(mouse^)), "release")
 	mouse^ = 0
 }
 
-platform_window_set_mouse :: proc(win: ^Window, mouse: ^Mouse) -> bool {
-	if win == nil || mouse == nil || mouse^ == 0 { return false }
+platform_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
+	if win == nil || mouse == nil || mouse^ == 0 {return false}
 	DisplayShowCursor(MainDisplayID())
 	ns_send(nil, (^objc.Cursor)(uintptr(mouse^)), "set")
 	win.internal.mouse = mouse
 	return true
 }
 
-platform_window_move_mouse :: proc(win: ^Window, x, y: i32) {
-	if win == nil { return }
-	WarpMouseCursorPosition(objc.Point{x = objc.Float(f64(win.x + x)), y = objc.Float(f64(win.y + y))})
+platform_window_move_cursor :: proc(win: ^Window, x, y: i32) {
+	if win == nil {return}
+	WarpMouseCursorPosition(
+		objc.Point{x = objc.Float(f64(win.x + x)), y = objc.Float(f64(win.y + y))},
+	)
 	win.internal.last_mouse_x = x - win.x
 	win.internal.last_mouse_y = y - win.y
 }
 
-platform_window_show_mouse :: proc(win: ^Window, show: bool) {
+platform_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
 	_ = win
 	display := MainDisplayID()
 	if show {
@@ -1718,11 +2071,11 @@ platform_window_show_mouse :: proc(win: ^Window, show: bool) {
 
 platform_window_flash :: proc(win: ^Window, request: Flash_Request) {
 	p := &info.platform
-	if p.app == nil { return }
-	if window_is_in_focus(win) && request != .Cancel { return }
+	if p.app == nil {return}
+	if window_is_in_focus(win) && request != .Cancel {return}
 
 	pool := autorelease_pool()
-	defer if pool != nil { ns_send(nil, pool, "drain") }
+	defer if pool != nil {ns_send(nil, pool, "drain")}
 
 	if p.flash != 0 {
 		ns_send(nil, p.app, "cancelUserAttentionRequest:", p.flash)
@@ -1743,22 +2096,22 @@ platform_window_flash :: proc(win: ^Window, request: Flash_Request) {
 
 @(private = "file")
 display_for_screen :: proc(screen: ^objc.Screen) -> c.uint32_t {
-	if screen == nil { return 0 }
+	if screen == nil {return 0}
 	desc := ns_send(^objc.Object, screen, "deviceDescription")
-	if desc == nil { return 0 }
+	if desc == nil {return 0}
 	num := ns_send(^objc.Object, desc, "objectForKey:", objc.AT("NSScreenNumber"))
-	if num == nil { return 0 }
+	if num == nil {return 0}
 	return ns_send(c.uint32_t, num, "unsignedIntValue")
 }
 
 @(private = "file")
 screen_for_display :: proc(display: c.uint32_t) -> ^objc.Screen {
 	screens := objc.Screen_screens()
-	if screens == nil { return nil }
+	if screens == nil {return nil}
 	count := ns_send(objc.UInteger, screens, "count")
 	for i in 0 ..< int(count) {
 		screen := ns_send(^objc.Screen, screens, "objectAtIndex:", objc.UInteger(i))
-		if display_for_screen(screen) == display { return screen }
+		if display_for_screen(screen) == display {return screen}
 	}
 	return nil
 }
@@ -1766,17 +2119,17 @@ screen_for_display :: proc(display: c.uint32_t) -> ^objc.Screen {
 @(private = "file")
 mode_refresh_rate :: proc(mode: rawptr) -> f32 {
 	rate := DisplayModeGetRefreshRate(mode)
-	if rate > 0 { return f32(rate) }
+	if rate > 0 {return f32(rate)}
 	return 60
 }
 
 platform_poll_monitors :: proc() {
 	count: c.uint32_t
-	if GetActiveDisplayList(0, nil, &count) != 0 || count == 0 { return }
+	if GetActiveDisplayList(0, nil, &count) != 0 || count == 0 {return}
 
 	displays := make([]c.uint32_t, count)
 	defer delete(displays)
-	if GetActiveDisplayList(count, raw_data(displays), &count) != 0 { return }
+	if GetActiveDisplayList(count, raw_data(displays), &count) != 0 {return}
 
 	for node := info.monitors.list.head; node != nil; node = node.next {
 		node.disconnected = true
@@ -1789,7 +2142,7 @@ platform_poll_monitors :: proc() {
 		display := displays[i]
 		node: ^Monitor_Node
 		for n := info.monitors.list.head; n != nil; n = n.next {
-			if n.platform_id == u64(display) { node = n; break }
+			if n.platform_id == u64(display) {node = n; break}
 		}
 		is_new := false
 		if node == nil {
@@ -1806,7 +2159,7 @@ platform_poll_monitors :: proc() {
 
 		name := "MacOS"
 		n := min(len(name), len(m.name) - 1)
-		for j in 0 ..< n { m.name[j] = name[j] }
+		for j in 0 ..< n {m.name[j] = name[j]}
 		m.name[n] = 0
 
 		frame: objc.Rect
@@ -1832,7 +2185,7 @@ platform_poll_monitors :: proc() {
 		m.mode.red, m.mode.green, m.mode.blue = 8, 8, 8
 
 		scale := f32(1)
-		if screen != nil { scale = f32(objc.Screen_backingScaleFactor(screen)) }
+		if screen != nil {scale = f32(objc.Screen_backingScaleFactor(screen))}
 		m.scale_x, m.scale_y, m.pixel_ratio = scale, scale, scale
 
 		phys := DisplayScreenSize(display)
@@ -1848,7 +2201,7 @@ platform_poll_monitors :: proc() {
 		}
 	}
 	for node := info.monitors.list.head; node != nil; node = node.next {
-		if !node.disconnected || node.platform_id == 0 { continue }
+		if !node.disconnected || node.platform_id == 0 {continue}
 		if info.root != nil {
 			monitor_callback(info.root, &node.mon, false)
 		}
@@ -1857,48 +2210,48 @@ platform_poll_monitors :: proc() {
 	}
 }
 
-platform_free_monitors :: proc() {
+platform_destroy_monitors :: proc() {
 	node := info.monitors.list.head
 	for node != nil {
 		next := node.next
-		if node.modes != nil { delete(node.modes[:node.mode_count]) }
-		wind_free(node)
+		if node.modes != nil {delete(node.modes[:node.mode_count])}
+		free(node)
 		node = next
 	}
 	info.monitors = {}
 	info.platform.primary = nil
 }
 
-platform_monitor_get_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
-	if mon == nil || mon.node == nil { return false }
+platform_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
+	if mon == nil || mon.node == nil {return false}
 	screen := (^objc.Screen)(rawptr(uintptr(mon.node.platform_id2)))
 	if screen == nil {
-		if x != nil { x^ = mon.x }
-		if y != nil { y^ = mon.y }
-		if width != nil { width^ = mon.mode.w }
-		if height != nil { height^ = mon.mode.h }
+		if x != nil {x^ = mon.x}
+		if y != nil {y^ = mon.y}
+		if width != nil {width^ = mon.mode.w}
+		if height != nil {height^ = mon.mode.h}
 		return true
 	}
 
 	rect := objc.Screen_visibleFrame(screen)
-	if x != nil { x^ = i32(rect.origin.x) }
-	if y != nil { y^ = i32(main_screen_height() - (f64(rect.origin.y) + f64(rect.size.height))) }
-	if width != nil { width^ = i32(rect.size.width) }
-	if height != nil { height^ = i32(rect.size.height) }
+	if x != nil {x^ = i32(rect.origin.x)}
+	if y != nil {y^ = i32(main_screen_height() - (f64(rect.origin.y) + f64(rect.size.height)))}
+	if width != nil {width^ = i32(rect.size.width)}
+	if height != nil {height^ = i32(rect.size.height)}
 	return true
 }
 
 platform_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mode {
-	if count != nil { count^ = 0 }
-	if mon == nil || mon.node == nil { return nil }
+	if count != nil {count^ = 0}
+	if mon == nil || mon.node == nil {return nil}
 
 	display := c.uint32_t(mon.node.platform_id)
 	all := DisplayCopyAllDisplayModes(display, nil)
-	if all == nil { return nil }
+	if all == nil {return nil}
 	defer CFRelease(all)
 
 	n := int(CFArrayGetCount(all))
-	if n <= 0 { return nil }
+	if n <= 0 {return nil}
 	modes := make([]Monitor_Mode, n)
 	for i in 0 ..< n {
 		mode := CFArrayGetValueAtIndex(all, c.long(i))
@@ -1908,28 +2261,34 @@ platform_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mod
 		modes[i].red, modes[i].green, modes[i].blue = 8, 8, 8
 		modes[i].src = rawptr(uintptr(i + 1))
 	}
-	if count != nil { count^ = n }
+	if count != nil {count^ = n}
 	return raw_data(modes)
 }
 
-platform_monitor_request_mode :: proc(mon: ^Monitor, mode: ^Monitor_Mode, request: Mode_Requests) -> bool {
-	if mon == nil || mon.node == nil || mode == nil { return false }
+platform_monitor_request_mode :: proc(
+	mon: ^Monitor,
+	mode: ^Monitor_Mode,
+	request: Mode_Requests,
+) -> bool {
+	if mon == nil || mon.node == nil || mode == nil {return false}
 	display := c.uint32_t(mon.node.platform_id)
 	all := DisplayCopyAllDisplayModes(display, nil)
-	if all == nil { return false }
+	if all == nil {return false}
 	defer CFRelease(all)
 
 	n := int(CFArrayGetCount(all))
 	for i in 0 ..< n {
 		native := CFArrayGetValueAtIndex(all, c.long(i))
-		found := Monitor_Mode{
-			w = i32(DisplayModeGetWidth(native)),
-			h = i32(DisplayModeGetHeight(native)),
+		found := Monitor_Mode {
+			w            = i32(DisplayModeGetWidth(native)),
+			h            = i32(DisplayModeGetHeight(native)),
 			refresh_rate = mode_refresh_rate(native),
-			red = 8, green = 8, blue = 8,
-			src = rawptr(uintptr(i + 1)),
+			red          = 8,
+			green        = 8,
+			blue         = 8,
+			src          = rawptr(uintptr(i + 1)),
 		}
-		if !monitor_mode_compare(mode, &found, request) { continue }
+		if !monitor_mode_matches(mode^, found, request) {continue}
 		if DisplaySetDisplayMode(display, native, nil) == 0 {
 			mon.mode = found
 			return true
@@ -1939,33 +2298,40 @@ platform_monitor_request_mode :: proc(mon: ^Monitor, mode: ^Monitor_Mode, reques
 }
 
 platform_monitor_set_mode :: proc(mon: ^Monitor, mode: ^Monitor_Mode) -> bool {
-	if mon == nil || mon.node == nil || mode == nil { return false }
-	if mode.src == nil { return platform_monitor_request_mode(mon, mode, {.All}) }
+	if mon == nil || mon.node == nil || mode == nil {return false}
+	if mode.src == nil {return platform_monitor_request_mode(mon, mode, {.All})}
 
 	display := c.uint32_t(mon.node.platform_id)
 	all := DisplayCopyAllDisplayModes(display, nil)
-	if all == nil { return false }
+	if all == nil {return false}
 	defer CFRelease(all)
 
 	index := int(uintptr(mode.src)) - 1
-	if index < 0 || index >= int(CFArrayGetCount(all)) { return false }
+	if index < 0 || index >= int(CFArrayGetCount(all)) {return false}
 	native := CFArrayGetValueAtIndex(all, c.long(index))
-	if DisplaySetDisplayMode(display, native, nil) != 0 { return false }
+	if DisplaySetDisplayMode(display, native, nil) != 0 {return false}
 	mon.mode = mode^
 	return true
 }
 
 platform_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
-	if mon == nil || mon.node == nil || ramp == nil { return false }
+	if mon == nil || mon.node == nil || ramp == nil {return false}
 	display := c.uint32_t(mon.node.platform_id)
 	size := int(DisplayGammaTableCapacity(display))
-	if size <= 0 { return false }
+	if size <= 0 {return false}
 
 	values := make([]f32, size * 3)
 	defer delete(values)
 	sample_count := c.uint32_t(size)
-	if GetDisplayTransferByTable(display, c.uint32_t(size),
-		&values[0], &values[size], &values[size * 2], &sample_count) != 0 { return false }
+	if GetDisplayTransferByTable(
+		   display,
+		   c.uint32_t(size),
+		   &values[0],
+		   &values[size],
+		   &values[size * 2],
+		   &sample_count,
+	   ) !=
+	   0 {return false}
 
 	n := int(sample_count)
 	red := make([]u16, n)
@@ -1976,17 +2342,16 @@ platform_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> boo
 		green[i] = u16(values[i + n] * 65535 + 0.5)
 		blue[i] = u16(values[i + n * 2] * 65535 + 0.5)
 	}
-	ramp.red = raw_data(red)
-	ramp.green = raw_data(green)
-	ramp.blue = raw_data(blue)
-	ramp.count = uint(n)
+	ramp.red = red
+	ramp.green = green
+	ramp.blue = blue
 	return true
 }
 
 platform_monitor_set_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
-	if mon == nil || mon.node == nil || ramp == nil || ramp.count == 0 { return false }
+	if mon == nil || mon.node == nil || ramp == nil || len(ramp.red) == 0 {return false}
 	display := c.uint32_t(mon.node.platform_id)
-	n := int(ramp.count)
+	n := len(ramp.red)
 	values := make([]f32, n * 3)
 	defer delete(values)
 	for i in 0 ..< n {
@@ -1994,15 +2359,23 @@ platform_monitor_set_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> boo
 		values[i + n] = f32(ramp.green[i]) / 65535.0
 		values[i + n * 2] = f32(ramp.blue[i]) / 65535.0
 	}
-	return SetDisplayTransferByTable(display, c.uint32_t(n),
-		&values[0], &values[n], &values[n * 2]) == 0
+	return(
+		SetDisplayTransferByTable(
+			display,
+			c.uint32_t(n),
+			&values[0],
+			&values[n],
+			&values[n * 2],
+		) ==
+		0 \
+	)
 }
 
 platform_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
-	if mon == nil || mon.node == nil { return false }
+	if mon == nil || mon.node == nil {return false}
 	display := c.uint32_t(mon.node.platform_id)
 	n := int(DisplayGammaTableCapacity(display))
-	if n <= 1 { return false }
+	if n <= 1 {return false}
 
 	values := make([]f32, n * 3)
 	defer delete(values)
@@ -2011,35 +2384,43 @@ platform_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
 		v := f32(math.pow(f32(i) / f32(n - 1), inv))
 		values[i], values[i + n], values[i + n * 2] = v, v, v
 	}
-	return SetDisplayTransferByTable(display, c.uint32_t(n),
-		&values[0], &values[n], &values[n * 2]) == 0
+	return(
+		SetDisplayTransferByTable(
+			display,
+			c.uint32_t(n),
+			&values[0],
+			&values[n],
+			&values[n * 2],
+		) ==
+		0 \
+	)
 }
 
 // ---------------------------------------------------------------------------
 // Native accessors and platform-agnostic entry points (macOS)
 // ---------------------------------------------------------------------------
 
-using_wayland :: proc() -> bool { return false }
+is_wayland :: proc() -> bool {return false}
 
-get_display_x11 :: proc() -> rawptr { return nil }
-get_display_wayland :: proc() -> rawptr { return nil }
+display_x11 :: proc() -> rawptr {return nil}
+display_wayland :: proc() -> rawptr {return nil}
 
-get_layer_osx :: proc() -> rawptr {
+layer_osx :: proc() -> rawptr {
 	return rawptr(ns_send(^MetalLayer, MetalLayer, "layer"))
 }
 
 /// Returns the window's CAMetalLayer, creating and attaching it to the view on
 /// first use. Shared by the WebGPU and Vulkan (MoltenVK) surface code.
 @(private)
-window_get_metal_layer :: proc(win: ^Window) -> ^MetalLayer {
-	if win == nil || win.src.view == nil { return nil }
+window_metal_layer :: proc(win: ^Window) -> ^MetalLayer {
+	if win == nil || win.src.view == nil {return nil}
 	if win.src.metal_layer != nil {
 		update_metal_layer(win)
 		return win.src.metal_layer
 	}
 
 	layer := ns_send(^MetalLayer, MetalLayer, "layer")
-	if layer == nil { return nil }
+	if layer == nil {return nil}
 	ns_send(nil, layer, "retain")
 	ns_send(nil, win.src.view, "setLayer:", layer)
 	win.src.metal_layer = layer
@@ -2050,7 +2431,7 @@ window_get_metal_layer :: proc(win: ^Window) -> ^MetalLayer {
 @(private = "file")
 update_metal_layer :: proc(win: ^Window) {
 	layer := win.src.metal_layer
-	if layer == nil || win.src.view == nil { return }
+	if layer == nil || win.src.view == nil {return}
 
 	bounds := ns_send(objc.Rect, win.src.view, "bounds")
 	ns_send(nil, layer, "setFrame:", bounds)
@@ -2061,71 +2442,69 @@ update_metal_layer :: proc(win: ^Window) {
 		scale = f64(mon.pixel_ratio)
 	}
 	ns_send(nil, layer, "setContentsScale:", objc.Float(scale))
-	ns_send(nil, layer, "setDrawableSize:", objc.Size{
-		width  = objc.Float(f64(win.w) * scale),
-		height = objc.Float(f64(win.h) * scale),
-	})
+	ns_send(
+		nil,
+		layer,
+		"setDrawableSize:",
+		objc.Size{width = objc.Float(f64(win.w) * scale), height = objc.Float(f64(win.h) * scale)},
+	)
 }
 
-move_to_macos_resource_dir :: proc() {
+macos_move_to_resource_dir :: proc() {
 	bundle := objc.Bundle_mainBundle()
-	if bundle == nil { return }
+	if bundle == nil {return}
 	path := ns_send(^objc.String, bundle, "resourcePath")
-	if path == nil { return }
+	if path == nil {return}
 	cstr := ns_send(cstring, path, "UTF8String")
-	if cstr == nil { return }
+	if cstr == nil {return}
 	_ = os.chdir(string(cstr))
 }
 
-move_to_mac_os_resource_dir :: proc() { move_to_macos_resource_dir() }
-
-window_get_window_x11 :: proc(win: ^Window) -> u64 {
+window_x11 :: proc(win: ^Window) -> u64 {
 	_ = win
 	return 0
 }
-window_get_hwnd :: proc(win: ^Window) -> rawptr {
+window_hwnd :: proc(win: ^Window) -> rawptr {
 	_ = win
 	return nil
 }
-window_get_hdc :: proc(win: ^Window) -> rawptr {
+window_hdc :: proc(win: ^Window) -> rawptr {
 	_ = win
 	return nil
 }
-window_get_view_osx :: proc(win: ^Window) -> rawptr { return rawptr(win.src.view) }
-window_get_window_osx :: proc(win: ^Window) -> rawptr { return rawptr(win.src.window) }
+window_view_osx :: proc(win: ^Window) -> rawptr {return rawptr(win.src.view)}
+window_get_window_osx :: proc(win: ^Window) -> rawptr {return rawptr(win.src.window)}
 window_set_layer_osx :: proc(win: ^Window, layer: rawptr) {
-	if win.src.view == nil { return }
+	if win.src.view == nil {return}
 	ns_send(nil, win.src.view, "setLayer:", layer)
 }
-window_get_window_wayland :: proc(win: ^Window) -> rawptr {
+window_wayland :: proc(win: ^Window) -> rawptr {
 	_ = win
 	return nil
 }
 
-set_root_window :: proc(win: ^Window) { info.root = win }
-get_root_window :: proc() -> ^Window { return info.root }
 @(private = "file")
 keycode_for_key :: proc(key: Key) -> (u16, bool) {
 	for entry in key_table {
-		if entry.key == key { return u16(entry.code), true }
+		if entry.key == key {return u16(entry.code), true}
 	}
 	return 0, false
 }
 
-physical_to_mapped_key :: proc(key: Key) -> Key {
-	if key == .Null || key >= .Delete { return key }
+key_map_phys :: proc(key: Key) -> Key {
+	if key == .None || key >= .Delete {return key}
 	keycode, found := keycode_for_key(key)
-	if !found { return key }
+	if !found {return key}
 
 	source := TISCopyCurrentKeyboardLayoutInputSource()
-	if source == nil { return key }
+	if source == nil {return key}
 	defer CFRelease(source)
 
 	symbol := dlsym(RTLD_DEFAULT, "kTISPropertyUnicodeKeyLayoutData")
-	if symbol == nil { return key }
+	if symbol == nil {return key}
 	property := (^rawptr)(symbol)^
 	layout_data := TISGetInputSourceProperty(source, property)
-	if layout_data == nil { return key }
+	if layout_data == nil {return key}
 
 	dead_key: u32
 	chars: [4]u16
@@ -2143,7 +2522,7 @@ physical_to_mapped_key :: proc(key: Key) -> Key {
 		&chars[0],
 	)
 	if status == 0 && length == 1 && chars[0] < 256 {
-		if chars[0] == u16('\r') { return .Return }
+		if chars[0] == u16('\r') {return .Return}
 		return Key(chars[0])
 	}
 	return key
@@ -2174,14 +2553,17 @@ kCGLRendererGenericFloatID :: u32(0x00020400)
 
 @(private = "file")
 push_attrib :: proc(attribs: []u32, count: ^int, value: u32) {
-	if count^ >= len(attribs) { return }
+	if count^ >= len(attribs) {return}
 	attribs[count^] = value
 	count^ += 1
 }
 
 platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	h := hints
-	if h == nil { h = get_global_hints_opengl() }
+	if h == nil {
+		d := DEFAULT_GL_HINTS
+		h = &d
+	}
 
 	attribs: [64]u32
 	n := 0
@@ -2215,13 +2597,17 @@ platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 
 	push_attrib(attribs[:], &n, NSOpenGLPFAOpenGLProfile)
 	profile := NSOpenGLProfileVersionLegacy
-	if h.major >= 4 { profile = NSOpenGLProfileVersion4_1Core }
-	else if h.major >= 3 { profile = NSOpenGLProfileVersion3_2Core }
+	if h.major >=
+	   4 {profile = NSOpenGLProfileVersion4_1Core} else if h.major >= 3 {profile = NSOpenGLProfileVersion3_2Core}
 	push_attrib(attribs[:], &n, profile)
 
 	if h.major <= 2 {
 		push_attrib(attribs[:], &n, NSOpenGLPFAAccumSize)
-		push_attrib(attribs[:], &n, u32(max((h.accum_red + h.accum_green + h.accum_blue + h.accum_alpha) / 4, 0)))
+		push_attrib(
+			attribs[:],
+			&n,
+			u32(max((h.accum_red + h.accum_green + h.accum_blue + h.accum_alpha) / 4, 0)),
+		)
 	}
 
 	if h.renderer == .Software {
@@ -2235,22 +2621,22 @@ platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	format := ns_send(^OpenGLPixelFormat, OpenGLPixelFormat, "alloc")
 	format = ns_send(^OpenGLPixelFormat, format, "initWithAttributes:", &attribs[0])
 	if format == nil {
-		debug_callback(.Error, .OpenGL_Context, "failed to create NSOpenGLPixelFormat")
+		debug_report(.Error, .OpenGL, "failed to create NSOpenGLPixelFormat")
 		return nil
 	}
 
 	share: ^OpenGLContext = nil
-	if h.share != nil { share = (^OpenGLContext)(h.share.ctx) }
+	if h.share != nil {share = (^OpenGLContext)(h.share.ctx)}
 
 	ctx := ns_send(^OpenGLContext, OpenGLContext, "alloc")
 	ctx = ns_send(^OpenGLContext, ctx, "initWithFormat:shareContext:", format, share)
 	if ctx == nil {
 		ns_send(nil, format, "release")
-		debug_callback(.Error, .OpenGL_Context, "failed to create NSOpenGLContext")
+		debug_report(.Error, .OpenGL, "failed to create NSOpenGLContext")
 		return nil
 	}
 
-	out := wind_alloc(GL_Context)
+	out := new(GL_Context)
 	out.kind = .OpenGL
 	out.ctx = rawptr(ctx)
 	out.format = rawptr(format)
@@ -2258,7 +2644,7 @@ platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 }
 
 platform_delete_context_opengl :: proc(ctx: ^GL_Context) {
-	if ctx == nil { return }
+	if ctx == nil {return}
 	if ctx.ctx != nil {
 		ns_send(nil, (^OpenGLContext)(ctx.ctx), "release")
 		ctx.ctx = nil
@@ -2267,11 +2653,11 @@ platform_delete_context_opengl :: proc(ctx: ^GL_Context) {
 		ns_send(nil, (^OpenGLPixelFormat)(ctx.format), "release")
 		ctx.format = nil
 	}
-	wind_free(ctx)
+	free(ctx)
 }
 
 platform_window_set_context_opengl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
-	if win == nil { return false }
+	if win == nil {return false}
 	if ctx == nil {
 		if win.src.gl_context != nil && win.src.gl_context.ctx != nil {
 			ns_send(nil, (^OpenGLContext)(win.src.gl_context.ctx), "clearDrawable")
@@ -2287,7 +2673,7 @@ platform_window_set_context_opengl :: proc(win: ^Window, ctx: ^GL_Context) -> bo
 	return true
 }
 
-platform_window_get_context_opengl :: proc(win: ^Window) -> ^GL_Context { return win.src.gl_context }
+platform_window_get_context_opengl :: proc(win: ^Window) -> ^GL_Context {return win.src.gl_context}
 
 platform_window_make_current_context_opengl :: proc(win: ^Window) {
 	if win == nil || win.src.gl_context == nil || win.src.gl_context.ctx == nil {
@@ -2298,7 +2684,7 @@ platform_window_make_current_context_opengl :: proc(win: ^Window) {
 }
 
 platform_window_swap_buffers_opengl :: proc(win: ^Window) {
-	if win == nil || win.src.gl_context == nil || win.src.gl_context.ctx == nil { return }
+	if win == nil || win.src.gl_context == nil || win.src.gl_context.ctx == nil {return}
 	ns_send(nil, (^OpenGLContext)(win.src.gl_context.ctx), "flushBuffer")
 }
 
@@ -2308,20 +2694,25 @@ platform_get_current_context_opengl :: proc() -> rawptr {
 
 platform_get_current_surface_opengl :: proc() -> rawptr {
 	ctx := ns_send(^OpenGLContext, OpenGLContext, "currentContext")
-	if ctx == nil { return nil }
+	if ctx == nil {return nil}
 	return rawptr(ns_send(^objc.View, ctx, "view"))
 }
 
 platform_window_swap_interval_opengl :: proc(win: ^Window, interval: i32) {
-	if win == nil || win.src.gl_context == nil || win.src.gl_context.ctx == nil { return }
+	if win == nil || win.src.gl_context == nil || win.src.gl_context.ctx == nil {return}
 	value := interval
-	ns_send(nil, (^OpenGLContext)(win.src.gl_context.ctx),
-		"setValues:forParameter:", &value, NSOpenGLContextParameterSwapInterval)
+	ns_send(
+		nil,
+		(^OpenGLContext)(win.src.gl_context.ctx),
+		"setValues:forParameter:",
+		&value,
+		NSOpenGLContextParameterSwapInterval,
+	)
 }
 
 platform_get_proc_address_opengl :: proc(name: cstring) -> rawptr {
 	handle := info.platform.gl_handle
-	if handle == nil { handle = RTLD_DEFAULT }
+	if handle == nil {handle = RTLD_DEFAULT}
 	return dlsym(handle, name)
 }
 
@@ -2345,7 +2736,7 @@ platform_delete_context_egl :: proc(ctx: ^GL_Context) {
 }
 
 platform_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
-	if win == nil { return false }
+	if win == nil {return false}
 	if ctx == nil {
 		win.src.gl_context = nil
 		return true
@@ -2353,7 +2744,7 @@ platform_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool 
 	return false
 }
 
-platform_window_get_context_egl :: proc(win: ^Window) -> ^GL_Context { return win.src.gl_context }
+platform_window_get_context_egl :: proc(win: ^Window) -> ^GL_Context {return win.src.gl_context}
 
 platform_window_make_current_context_egl :: proc(win: ^Window) {
 	_ = win
@@ -2368,9 +2759,9 @@ platform_window_swap_interval_egl :: proc(win: ^Window, interval: i32) {
 	_ = interval
 }
 
-platform_get_display_egl :: proc() -> rawptr { return nil }
-platform_get_current_context_egl :: proc() -> rawptr { return nil }
-platform_get_current_surface_egl :: proc() -> rawptr { return nil }
+platform_get_display_egl :: proc() -> rawptr {return nil}
+platform_get_current_context_egl :: proc() -> rawptr {return nil}
+platform_get_current_surface_egl :: proc() -> rawptr {return nil}
 platform_get_proc_address_egl :: proc(name: cstring) -> rawptr {
 	_ = name
 	return nil
@@ -2381,7 +2772,7 @@ platform_extension_supported_egl :: proc(ext: string) -> bool {
 }
 
 platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
-	if ctx == nil { return nil }
+	if ctx == nil {return nil}
 	return ctx.egl_context
 }
 

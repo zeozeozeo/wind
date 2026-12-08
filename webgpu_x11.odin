@@ -57,9 +57,9 @@ load_webgpu :: proc() -> bool {
 
 /// Creates a WebGPU surface for an X11 window. `instance` is a wgpu-native
 /// WGPUInstance; pass it through `WebGPU_Instance(rawptr(instance))`.
-window_create_surface_web_gpu :: proc(win: ^Window, instance: WebGPU_Instance) -> WebGPU_Surface {
-	if win == nil || instance == nil { return nil }
-	if !load_webgpu() { return nil }
+window_create_surface_web_gpu :: proc(win: ^Window, instance: WebGPU_Instance) -> (surface: WebGPU_Surface, ok: bool) {
+	if win == nil || instance == nil { return nil, false }
+	if !load_webgpu() { return nil, false }
 
 	create := (proc "c" (instance: rawptr, descriptor: ^WebGPU_Surface_Descriptor) -> rawptr)(webgpu_create_surface_ptr)
 
@@ -71,7 +71,8 @@ window_create_surface_web_gpu :: proc(win: ^Window, instance: WebGPU_Instance) -
 				surface = rawptr(win.src.wl_surface),
 			}
 			desc := WebGPU_Surface_Descriptor{next_in_chain = &source.chain}
-			return WebGPU_Surface(create(rawptr(instance), &desc))
+			surface = WebGPU_Surface(create(rawptr(instance), &desc))
+	return surface, surface != nil
 		}
 	}
 
@@ -81,5 +82,6 @@ window_create_surface_web_gpu :: proc(win: ^Window, instance: WebGPU_Instance) -
 		window = u64(win.src.window),
 	}
 	desc := WebGPU_Surface_Descriptor{next_in_chain = &source.chain}
-	return WebGPU_Surface(create(rawptr(instance), &desc))
+	surface = WebGPU_Surface(create(rawptr(instance), &desc))
+	return surface, surface != nil
 }

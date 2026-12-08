@@ -25,7 +25,7 @@ TODO:
 
 ## License
 
-Platform-specific code is derived from [RGFW](https://github.com/ColleagueRiley/RGFW) which follows the Zlib/libPNG license:
+Platform-specific code (which is the bulk of a windowing abstraction library) is derived from [RGFW](https://github.com/ColleagueRiley/RGFW) which follows the Zlib/libPNG license:
 
 ```
 Permission is granted to anyone to use this software for any purpose,

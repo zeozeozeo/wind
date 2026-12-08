@@ -13,16 +13,14 @@ package wind
 Platform_Info :: struct {
 	use_wayland: bool, // always false on BSD
 	class_name:  string,
-
-	dnd_build: bool,
-	dnd_root:  ^Data_Drop_Node,
-	dnd_cur:   ^Data_Drop_Node,
-
-	using x11: X11_Info,
+	dnd_build:   bool,
+	dnd_root:    ^Drop_Data,
+	dnd_cur:     ^Drop_Data,
+	using x11:   X11_Info,
 }
 
 Window_Src :: struct {
-	using x11: X11_Window,
+	using x11:  X11_Window,
 	gl_context: ^GL_Context,
 }
 
@@ -31,10 +29,10 @@ Native_Image :: struct {
 }
 
 Surface :: struct {
-	data:         [^]u8,
+	data:         []u8,
 	w, h:         i32,
 	format:       Format,
-	convert_func: Convert_Image_Data_Func,
+	convert_func: Image_Convert_Func,
 	native:       Native_Image,
 }
 
@@ -44,12 +42,12 @@ GL_Context_Kind :: enum u8 {
 }
 
 GL_Context :: struct {
-	kind:        GL_Context_Kind,
-	ctx:         GLX_Context,
-	egl_display: rawptr,
-	egl_config:  rawptr,
-	egl_surface: rawptr,
-	egl_context: rawptr,
+	kind:          GL_Context_Kind,
+	ctx:           GLX_Context,
+	egl_display:   rawptr,
+	egl_config:    rawptr,
+	egl_surface:   rawptr,
+	egl_context:   rawptr,
 	wl_egl_window: rawptr,
 }
 
@@ -62,9 +60,9 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	return x11_init(class_name, flags)
 }
 
-platform_deinit :: proc() { x11_deinit() }
+platform_deinit :: proc() {x11_deinit()}
 
-platform_init_keycodes :: proc() { init_keycodes() }
+platform_init_keycodes :: proc() {init_keycodes()}
 
 platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Window {
 	return x11_create_window(name, flags, win)
@@ -138,8 +136,8 @@ platform_window_set_border :: proc(win: ^Window, border: bool) {
 	x11_window_set_border(win, border)
 }
 
-platform_window_set_name :: proc(win: ^Window, name: string) {
-	x11_window_set_name(win, name)
+platform_window_set_title :: proc(win: ^Window, name: string) {
+	x11_window_set_title(win, name)
 }
 
 platform_window_set_dnd :: proc(win: ^Window, allow: bool) {
@@ -150,32 +148,38 @@ platform_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
 	x11_window_set_mouse_passthrough(win, passthrough)
 }
 
-platform_window_set_icon_ex :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, type: Icon_Type) -> bool {
+platform_window_set_icon_ex :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	type: Icon_Flags,
+) -> bool {
 	return x11_window_set_icon_ex(win, data, w, h, format, type)
 }
 
-platform_window_set_mouse :: proc(win: ^Window, mouse: ^Mouse) -> bool {
-	return x11_window_set_mouse(win, mouse)
+platform_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
+	return x11_window_set_cursor(win, mouse)
 }
 
-platform_create_mouse_standard :: proc(icon: Mouse_Icon) -> ^Mouse {
-	return x11_create_mouse_standard(icon)
+platform_create_cursor_standard :: proc(icon: Cursor_Shape) -> ^Cursor {
+	return x11_create_cursor_standard(icon)
 }
 
-platform_create_mouse :: proc(data: [^]u8, w, h: i32, format: Format) -> ^Mouse {
-	return x11_create_mouse(data, w, h, format)
+platform_create_cursor :: proc(data: []u8, w, h: i32, format: Format) -> ^Cursor {
+	return x11_create_cursor(data, w, h, format)
 }
 
-platform_free_mouse :: proc(mouse: ^Mouse) {
-	x11_free_mouse(mouse)
+platform_free_cursor :: proc(mouse: ^Cursor) {
+	x11_free_cursor(mouse)
 }
 
-platform_window_move_mouse :: proc(win: ^Window, x, y: i32) {
-	x11_window_move_mouse(win, x, y)
+platform_window_move_cursor :: proc(win: ^Window, x, y: i32) {
+	x11_window_move_cursor(win, x, y)
 }
 
-platform_window_show_mouse :: proc(win: ^Window, show: bool) {
-	x11_window_show_mouse(win, show)
+platform_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
+	x11_window_set_cursor_visible(win, show)
 }
 
 platform_window_flash :: proc(win: ^Window, request: Flash_Request) {
@@ -186,8 +190,8 @@ platform_window_fetch_size :: proc(win: ^Window) {
 	x11_window_fetch_size(win)
 }
 
-platform_window_get_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
-	return x11_window_get_mouse(win, x, y)
+platform_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
+	return x11_window_mouse(win, x, y)
 }
 
 platform_get_global_mouse :: proc(x, y: ^i32) -> bool {
@@ -234,19 +238,30 @@ platform_stop_check_events :: proc() {
 	x11_stop_check_events()
 }
 
-platform_write_clipboard :: proc(data: ^Data_Transfer) -> bool {
+platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 	return x11_write_clipboard(data)
 }
 
-platform_read_clipboard_ptr :: proc(requested: Data_Transfer_Type, buffer: [^]u8, capacity: uint, data: ^Data_Transfer) -> bool {
-	return x11_read_clipboard_ptr(requested, buffer, capacity, data)
+platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
+	return x11_read_clipboard(requested)
 }
 
-platform_window_create_surface_ptr :: proc(win: ^Window, data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_window_create_surface_ptr :: proc(
+	win: ^Window,
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	return x11_window_create_surface_ptr(win, data, w, h, format, surface)
 }
 
-platform_create_surface_ptr :: proc(data: [^]u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+platform_create_surface_ptr :: proc(
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	return x11_create_surface_ptr(data, w, h, format, surface)
 }
 
@@ -262,12 +277,12 @@ platform_poll_monitors :: proc() {
 	x11_poll_monitors()
 }
 
-platform_free_monitors :: proc() {
-	x11_free_monitors()
+platform_destroy_monitors :: proc() {
+	x11_destroy_monitors()
 }
 
-platform_monitor_get_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
-	return x11_monitor_get_workarea(mon, x, y, width, height)
+platform_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
+	return x11_monitor_workarea(mon, x, y, width, height)
 }
 
 platform_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mode {
@@ -286,7 +301,11 @@ platform_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
 	return x11_monitor_set_gamma(mon, gamma)
 }
 
-platform_monitor_request_mode :: proc(mon: ^Monitor, mode: ^Monitor_Mode, request: Mode_Requests) -> bool {
+platform_monitor_request_mode :: proc(
+	mon: ^Monitor,
+	mode: ^Monitor_Mode,
+	request: Mode_Requests,
+) -> bool {
 	return x11_monitor_request_mode(mon, mode, request)
 }
 
@@ -323,48 +342,48 @@ platform_extension_supported_opengl :: proc(ext: string) -> bool {
 }
 
 platform_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_delete_context_egl :: proc(ctx: ^GL_Context) {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 }
 
 platform_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return false
 }
 
 platform_window_make_current_context_egl :: proc(win: ^Window) {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 }
 
 platform_window_swap_buffers_egl :: proc(win: ^Window) {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 }
 
 platform_window_swap_interval_egl :: proc(win: ^Window, interval: i32) {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 }
 
 platform_get_current_surface_egl :: proc() -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_extension_supported_egl :: proc(ext: string) -> bool {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return false
 }
 
 platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_egl_context_get_surface :: proc(ctx: ^GL_Context) -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
@@ -389,21 +408,21 @@ platform_get_proc_address_opengl :: proc(name: cstring) -> rawptr {
 }
 
 platform_window_get_context_egl :: proc(win: ^Window) -> ^GL_Context {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_get_display_egl :: proc() -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_get_current_context_egl :: proc() -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
 
 platform_get_proc_address_egl :: proc(name: cstring) -> rawptr {
-	debug_callback(.Warning, .X11, "EGL is not available on this platform")
+	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }

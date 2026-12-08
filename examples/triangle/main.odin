@@ -19,20 +19,20 @@ load :: proc(name: string, dst: ^$T) {
 }
 
 main :: proc() {
-	if wind.init("wind-triangle", {.OpenGL}) != 0 {
+	if err := wind.init("wind-triangle", {.OpenGL}); err != .None {
 		fmt.eprintln("failed to initialize")
 		return
 	}
-	defer wind.deinit()
+	defer wind.destroy()
 
-	win := wind.create_window("OpenGL Triangle", 100, 100, 640, 480, {.OpenGL})
-	if win == nil {
+	win, err := wind.create_window("OpenGL Triangle", 100, 100, 640, 480, {.OpenGL})
+	if err != .None {
 		fmt.eprintln("failed to create window")
 		return
 	}
-	defer wind.window_close(win)
+	defer wind.window_destroy(win)
 
-	wind.window_make_current_context_opengl(win)
+	wind.window_make_current_opengl(win)
 	load("glClearColor", &glClearColor)
 	load("glClear", &glClear)
 	load("glViewport", &glViewport)
@@ -44,15 +44,14 @@ main :: proc() {
 	for !wind.window_should_close(win) {
 		wind.poll_events()
 		for {
-			e: wind.Event
-			if !wind.window_check_event(win, &e) { break }
-			if e.type == .Key_Pressed && e.key.value == .Escape {
+			e, ok := wind.window_check_event(win)
+			if !ok { break }
+			if key, is_key := e.(wind.Key_Event); is_key && key.pressed && key.key == .Escape {
 				wind.window_set_should_close(win, true)
 			}
 		}
 
-		w, h: i32
-		wind.window_get_size(win, &w, &h)
+		w, h := wind.window_size(win)
 		glViewport(0, 0, w, h)
 		glClearColor(0.1, 0.1, 0.15, 1.0)
 		glClear(GL_COLOR_BUFFER_BIT)

@@ -59,7 +59,7 @@ required_extensions: [1]cstring = {"VK_EXT_metal_surface"}
 
 @(private = "file")
 load_vulkan :: proc() -> bool {
-	if vulkan_load_attempted { return vulkan_lib != nil }
+	if vulkan_load_attempted {return vulkan_lib != nil}
 	vulkan_load_attempted = true
 	vulkan_lib, _ = dynlib.load_library("libvulkan.dylib")
 	if vulkan_lib == nil {
@@ -71,46 +71,53 @@ load_vulkan :: proc() -> bool {
 	return vulkan_lib != nil
 }
 
-get_instance_proc_address_vulkan :: proc(instance: Vulkan_Instance, procname: string) -> Proc {
-	if !load_vulkan() { return nil }
+instance_proc_address_vulkan :: proc(instance: Vulkan_Instance, procname: string) -> rawptr {
+	if !load_vulkan() {return nil}
 	ptr, found := dynlib.symbol_address(vulkan_lib, "vkGetInstanceProcAddr")
-	if !found { return nil }
+	if !found {return nil}
 	get_proc := (proc "c" (instance: Vulkan_Instance, name: cstring) -> rawptr)(ptr)
 	name := strings.clone_to_cstring(procname, context.temp_allocator)
-	return Proc(get_proc(instance, name))
+	return get_proc(instance, name)
 }
 
-get_required_instance_extensions_vulkan :: proc(count: ^uint) -> [^]cstring {
-	if count != nil { count^ = uint(len(required_extensions)) }
-	return &required_extensions[0]
+required_instance_extensions_vulkan :: proc() -> []cstring {
+	return required_extensions[:]
 }
 
-window_create_surface_vulkan :: proc(win: ^Window, instance: Vulkan_Instance, surface: ^Vulkan_Surface) -> Vulkan_Result {
-	if win == nil || surface == nil { return Vulkan_Result(-1) }
+window_create_surface_vulkan :: proc(
+	win: ^Window,
+	instance: Vulkan_Instance,
+) -> (
+	surface: Vulkan_Surface,
+	result: Vulkan_Result,
+) {
+	if win == nil {return {}, Vulkan_Result(-1)}
 
-	proc_ptr := get_instance_proc_address_vulkan(instance, "vkCreateMetalSurfaceEXT")
+	proc_ptr := instance_proc_address_vulkan(instance, "vkCreateMetalSurfaceEXT")
 	if proc_ptr != nil {
-		layer := window_get_metal_layer(win)
-		if layer == nil { return Vulkan_Result(-1) }
+		layer := window_metal_layer(win)
+		if layer == nil {return {}, Vulkan_Result(-1)}
 		create := (PFN_vkCreateMetalSurfaceEXT)(proc_ptr)
-		ci := Metal_Surface_Create_Info_EXT{
+		ci := Metal_Surface_Create_Info_EXT {
 			s_type = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
-			layer = rawptr(layer),
+			layer  = rawptr(layer),
 		}
-		return Vulkan_Result(create(instance, &ci, nil, surface))
+		result = Vulkan_Result(create(instance, &ci, nil, &surface))
+		return
 	}
 
-	proc_ptr = get_instance_proc_address_vulkan(instance, "vkCreateMacOSSurfaceMVK")
-	if proc_ptr == nil { return Vulkan_Result(-1) }
+	proc_ptr = instance_proc_address_vulkan(instance, "vkCreateMacOSSurfaceMVK")
+	if proc_ptr == nil {return {}, Vulkan_Result(-1)}
 	create := (PFN_vkCreateMacOSSurfaceMVK)(proc_ptr)
-	ci := MacOS_Surface_Create_Info_MVK{
+	ci := MacOS_Surface_Create_Info_MVK {
 		s_type = VK_STRUCTURE_TYPE_MACOS_SURFACE_CREATE_INFO_MVK,
-		view = rawptr(win.src.view),
+		view   = rawptr(win.src.view),
 	}
-	return Vulkan_Result(create(instance, &ci, nil, surface))
+	result = Vulkan_Result(create(instance, &ci, nil, &surface))
+	return
 }
 
-get_physical_device_presentation_support_vulkan :: proc(
+physical_device_presentation_support_vulkan :: proc(
 	instance: Vulkan_Instance,
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
