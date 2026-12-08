@@ -5,6 +5,12 @@ package wind
 
 WIN_ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, false)
 
+// Not exposed by core:sys/windows.
+@(private = "file")
+LOGPIXELSX :: 88
+@(private = "file")
+LOGPIXELSY :: 90
+
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -414,6 +420,10 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 
 	_ = win.SetProcessDPIAware()
 
+	if WIN_ADVANCED_SMOOTH_RESIZE {
+		_ = win.timeBeginPeriod(1)
+	}
+
 	p.instance = win.HINSTANCE(win.GetModuleHandleW(nil))
 
 	to_wide_buf(p.class_name_w[:], class_name)
@@ -464,6 +474,10 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 
 platform_deinit :: proc() {
 	p := &info.platform
+
+	if WIN_ADVANCED_SMOOTH_RESIZE {
+		_ = win.timeEndPeriod(1)
+	}
 
 	if p.hidden_cursor != nil {
 		_ = win.DestroyCursor(p.hidden_cursor)
@@ -530,6 +544,8 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win_: ^Window)
 	win_.src.cursor = win.LoadCursorA(nil, win.IDC_ARROW)
 
 	p.windows[hwnd] = win_
+
+	platform_window_resize(win_, win_.w, win_.h)
 
 	if .Allow_DND in flags {
 		win.DragAcceptFiles(hwnd, win.TRUE)
@@ -1239,17 +1255,15 @@ wnd_proc :: proc "system" (
 		style := win.DWORD(win.GetWindowLongW(hwnd, win.GWL_STYLE))
 		ex_style := win.DWORD(win.GetWindowLongW(hwnd, win.GWL_EXSTYLE))
 
-		if win_.src.min_w > 0 || win_.src.min_h > 0 {
-			rect := win.RECT {
-				left   = 0,
-				top    = 0,
-				right  = win_.src.min_w,
-				bottom = win_.src.min_h,
-			}
-			win.AdjustWindowRectEx(&rect, style, win.FALSE, ex_style)
-			mmi.ptMinTrackSize.x = rect.right - rect.left
-			mmi.ptMinTrackSize.y = rect.bottom - rect.top
+		min_rect := win.RECT {
+			left   = 0,
+			top    = 0,
+			right  = win_.src.min_w,
+			bottom = win_.src.min_h,
 		}
+		win.AdjustWindowRectEx(&min_rect, style, win.FALSE, ex_style)
+		mmi.ptMinTrackSize.x = min_rect.right - min_rect.left
+		mmi.ptMinTrackSize.y = min_rect.bottom - min_rect.top
 
 		if win_.src.max_w != 0 || win_.src.max_h != 0 {
 			max_rect := win.RECT {
@@ -1411,11 +1425,11 @@ wnd_proc :: proc "system" (
 			platform_window_capture_mouse(win_, win_.internal.capture_mouse)
 			win_.src.action_frame = false
 		}
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_DWMCOMPOSITIONCHANGED, win.WM_DWMCOLORIZATIONCOLORCHANGED:
 		make_window_transparent(win_)
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_MOUSEACTIVATE:
 		if win.HIWORD(u32(lparam)) == u16(win.WM_LBUTTONDOWN) {
@@ -1432,7 +1446,7 @@ wnd_proc :: proc "system" (
 		if WIN_ADVANCED_SMOOTH_RESIZE {
 			_ = win.SetTimer(hwnd, 1, win.USER_TIMER_MINIMUM, nil)
 		}
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_EXITSIZEMOVE:
 		if win_.src.action_frame {
@@ -1441,11 +1455,11 @@ wnd_proc :: proc "system" (
 		if WIN_ADVANCED_SMOOTH_RESIZE {
 			_ = win.KillTimer(hwnd, 1)
 		}
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_TIMER:
 		window_refresh_callback(win_, 0, 0, win_.w, win_.h)
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_NCLBUTTONDOWN:
 		// Workaround for the half-second pause when dragging a window.
@@ -1462,7 +1476,7 @@ wnd_proc :: proc "system" (
 			0,
 			win.LPARAM(u32(point.x) | (u32(point.y) << 16)),
 		)
-		return 0
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 	}
 
 	return win.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1725,6 +1739,14 @@ monitor_enum_proc :: proc "system" (
 	if win.GetDpiForMonitor(hmon, .MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y) == 0 {
 		scale_x = f32(dpi_x) / 96
 		scale_y = f32(dpi_y) / 96
+	} else if hdc := win.GetDC(nil); hdc != nil {
+		caps_x := win.GetDeviceCaps(hdc, LOGPIXELSX)
+		caps_y := win.GetDeviceCaps(hdc, LOGPIXELSY)
+		_ = win.ReleaseDC(nil, hdc)
+		if caps_x > 0 && caps_y > 0 {
+			scale_x = f32(caps_x) / 96
+			scale_y = f32(caps_y) / 96
+		}
 	}
 	m.scale_x, m.scale_y = scale_x, scale_y
 	m.pixel_ratio = scale_x >= 2 ? 2 : 1
