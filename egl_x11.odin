@@ -6,6 +6,8 @@ package wind
 import "core:strings"
 import egl "vendor:egl"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
+
 @(private = "file")
 get_egl_display :: proc() -> egl.Display {
 	p := &info.platform
@@ -153,4 +155,5 @@ x11_destroy_egl_context :: proc(ctx: ^GL_Context) {
 	egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
 	if ctx.egl_surface != nil {egl.DestroySurface(ctx.egl_display, ctx.egl_surface)}
 	if ctx.egl_context != nil {egl.DestroyContext(ctx.egl_display, ctx.egl_context)}
+}
 }

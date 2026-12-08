@@ -5,6 +5,7 @@ package wind
 
 import "core:dynlib"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 WebGPU_Instance :: distinct rawptr
 WebGPU_Surface :: distinct rawptr
 
@@ -84,4 +85,5 @@ window_create_surface_web_gpu :: proc(win: ^Window, instance: WebGPU_Instance) -
 	desc := WebGPU_Surface_Descriptor{next_in_chain = &source.chain}
 	surface = WebGPU_Surface(create(rawptr(instance), &desc))
 	return surface, surface != nil
+}
 }

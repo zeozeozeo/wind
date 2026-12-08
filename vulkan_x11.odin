@@ -7,6 +7,7 @@ import "core:dynlib"
 import "core:strings"
 import xlib "vendor:x11/xlib"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 Vulkan_Instance :: distinct rawptr
 Vulkan_Physical_Device :: distinct rawptr
 Vulkan_Surface :: distinct u64
@@ -131,4 +132,5 @@ physical_device_presentation_support_vulkan :: proc(
 		) !=
 		0 \
 	)
+}
 }

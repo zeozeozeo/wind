@@ -8,6 +8,7 @@ Cross-platform windowing library for Odin.
 - X11 on Linux, FreeBSD, OpenBSD
 - Wayland on Linux
 - MacOS (Cocoa) (Not fully tested)
+- Android (NativeActivity)
 - WebAssembly
 
 Graphics loaders:
@@ -20,7 +21,6 @@ Graphics loaders:
 
 TODO:
 
-- [ ] Android
 - [ ] iOS
 
 ## Examples

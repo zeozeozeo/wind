@@ -3,6 +3,7 @@
 
 package wind
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 @(private = "file")
 VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR :: i32(1000006000)
 
@@ -63,4 +64,5 @@ wayland_presentation_support :: proc(
 	if proc_ptr == nil {return false}
 	query := (PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR)(proc_ptr)
 	return query(physical_device, queue_family_index, info.platform.wl_display) != 0
+}
 }

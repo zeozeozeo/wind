@@ -13,6 +13,7 @@ import "core:sys/posix"
 import "core:unicode/utf8"
 import egl "vendor:egl"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 // ---------------------------------------------------------------------------
 // libwayland-client ABI
 // ---------------------------------------------------------------------------
@@ -4568,4 +4569,5 @@ wl_extension_supported_opengl :: proc(ext: string) -> bool {return wl_extension_
 egl_context_wl_egl_window :: proc(ctx: ^GL_Context) -> rawptr {
 	if ctx == nil {return nil}
 	return ctx.wl_egl_window
+}
 }

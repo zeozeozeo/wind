@@ -5,6 +5,7 @@ package wind
 
 import egl "vendor:egl"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 // ---------------------------------------------------------------------------
 // Shared platform types
 // ---------------------------------------------------------------------------
@@ -740,4 +741,5 @@ platform_get_proc_address_egl :: proc(name: cstring) -> rawptr {
 		return wl_get_proc_address_egl(name)
 	}
 	return x11_get_proc_address_egl(name)
+}
 }

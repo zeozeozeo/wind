@@ -214,6 +214,13 @@ Mouse_Button :: enum u8 {
 	Count,
 }
 
+Touch_Action :: enum u8 {
+	Down,
+	Move,
+	Up,
+	Cancel,
+}
+
 Modifier :: enum u8 {
 	CapsLock,
 	NumLock,
@@ -253,6 +260,10 @@ Event_Type :: enum u8 {
 	Mouse_Raw_Motion,
 	Mouse_Enter,
 	Mouse_Leave,
+	Touch_Down,
+	Touch_Move,
+	Touch_Up,
+	Touch_Cancel,
 	Window_Moved,
 	Window_Resized,
 	Window_Focus_In,
@@ -282,6 +293,10 @@ ALL_EVENT_FLAGS :: Event_Flags {
 	.Mouse_Raw_Motion,
 	.Mouse_Enter,
 	.Mouse_Leave,
+	.Touch_Down,
+	.Touch_Move,
+	.Touch_Up,
+	.Touch_Cancel,
 	.Window_Moved,
 	.Window_Resized,
 	.Window_Focus_In,
@@ -551,6 +566,14 @@ Mouse_Leave_Event :: struct {
 	using header: Event_Header,
 }
 
+Touch_Event :: struct {
+	using header: Event_Header,
+	id:           u32,
+	x, y:         i32,
+	pressure:     f32,
+	action:       Touch_Action,
+}
+
 Window_Update_Event :: struct {
 	using header: Event_Header,
 	type:         Event_Type,
@@ -603,6 +626,7 @@ Event :: union {
 	Mouse_Raw_Motion_Event,
 	Mouse_Enter_Event,
 	Mouse_Leave_Event,
+	Touch_Event,
 	Window_Update_Event,
 	Window_Focus_Event,
 	Window_Close_Event,
@@ -632,6 +656,17 @@ event_type :: proc(event: Event) -> Event_Type {
 		return .Mouse_Enter
 	case Mouse_Leave_Event:
 		return .Mouse_Leave
+	case Touch_Event:
+		switch e.action {
+		case .Down:
+			return .Touch_Down
+		case .Move:
+			return .Touch_Move
+		case .Up:
+			return .Touch_Up
+		case .Cancel:
+			return .Touch_Cancel
+		}
 	case Window_Update_Event:
 		return e.type
 	case Window_Focus_Event:
@@ -672,6 +707,8 @@ event_window :: proc(event: Event) -> ^Window {
 	case Mouse_Enter_Event:
 		return e.window
 	case Mouse_Leave_Event:
+		return e.window
+	case Touch_Event:
 		return e.window
 	case Window_Update_Event:
 		return e.window
@@ -1162,6 +1199,37 @@ mouse_notify_callback :: proc(win: ^Window, x, y: i32, status: bool) {
 		info.window_state.mouse_leave = true
 		event_queue_push_and_call(Mouse_Leave_Event{header = {window = win}})
 	}
+}
+
+touch_callback :: proc(
+	win: ^Window,
+	id: u32,
+	x, y: i32,
+	pressure: f32,
+	action: Touch_Action,
+) {
+	typ: Event_Type
+	switch action {
+	case .Down:
+		typ = .Touch_Down
+	case .Move:
+		typ = .Touch_Move
+	case .Up:
+		typ = .Touch_Up
+	case .Cancel:
+		typ = .Touch_Cancel
+	}
+	if typ not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(
+		Touch_Event {
+			header = {window = win},
+			id = id,
+			x = x,
+			y = y,
+			pressure = pressure,
+			action = action,
+		},
+	)
 }
 
 data_drop_callback :: proc(win: ^Window, data: cstring, length: uint, type: Transfer_Type) {

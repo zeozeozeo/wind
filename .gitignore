@@ -26,3 +26,7 @@ tests/wasm_webgpu/main.wasm
 
 # temp
 tests/
+
+# Android build output
+examples/android/build/
+examples/android/*.apk

@@ -12,6 +12,7 @@ import "core:sys/posix"
 import "core:unicode/utf8"
 import xlib "vendor:x11/xlib"
 
+when ODIN_PLATFORM_SUBTARGET != .Android {
 // ---------------------------------------------------------------------------
 // Platform types
 // ---------------------------------------------------------------------------
@@ -2357,4 +2358,5 @@ foreign xext {
 	SyncIntToValue :: proc(value: ^XSyncValue, i: i32) ---
 	SyncSetCounter :: proc(display: ^xlib.Display, counter: XSyncCounter, value: XSyncValue) -> xlib.Status ---
 	SyncCreateCounter :: proc(display: ^xlib.Display, value: XSyncValue) -> XSyncCounter ---
+}
 }
