@@ -23,6 +23,10 @@ TODO:
 - [ ] Android
 - [ ] iOS
 
+## Examples
+
+Usage examples are available in [examples](./examples)
+
 ## License
 
 Platform-specific code (which is the bulk of a windowing abstraction library) is derived from [RGFW](https://github.com/ColleagueRiley/RGFW) which follows the Zlib/libPNG license:
