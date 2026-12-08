@@ -3819,8 +3819,7 @@ wl_window_set_title :: proc(win: ^Window, name: string) {
 }
 
 wl_window_set_dnd :: proc(win: ^Window, allow: bool) {
-	// Data-device DnD source/offer wiring is not implemented; the shared
-	// dnd_build state still records the request.
+	// nop
 }
 
 wl_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
