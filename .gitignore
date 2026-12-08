@@ -1,0 +1,28 @@
+# Odin build artifacts
+*.a
+*.lib
+*.obj
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.wasm
+*.wat
+
+# generated glue for the browser tests (copied by tests/run_wasm_browser.sh)
+tests/wasm_browser/odin.js
+tests/wasm_browser/wgpu.js
+tests/wasm_browser/main.wasm
+tests/wasm_webgpu/odin.js
+tests/wasm_webgpu/wgpu.js
+tests/wasm_webgpu/main.wasm
+
+# editors / OS
+.DS_Store
+*.swp
+*~
+
+# temp
+tests/
