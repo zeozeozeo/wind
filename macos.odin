@@ -11,6 +11,8 @@ import "core:os"
 import objc "core:sys/darwin/Foundation"
 import "core:unicode/utf8"
 
+when ODIN_PLATFORM_SUBTARGET == .Default {
+
 // ---------------------------------------------------------------------------
 // System framework declarations
 // ---------------------------------------------------------------------------
@@ -3045,3 +3047,5 @@ macos_poll_low_memory :: proc() {
 		mac_low_active = false
 	}
 }
+
+} // ODIN_PLATFORM_SUBTARGET == .Default

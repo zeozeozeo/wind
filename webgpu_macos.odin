@@ -5,6 +5,8 @@ package wind
 
 import "core:dynlib"
 
+when ODIN_PLATFORM_SUBTARGET == .Default {
+
 WebGPU_Instance :: distinct rawptr
 WebGPU_Surface :: distinct rawptr
 
@@ -72,3 +74,5 @@ window_create_surface_web_gpu :: proc(
 	surface = WebGPU_Surface(create(rawptr(instance), &desc))
 	return surface, surface != nil
 }
+
+} // ODIN_PLATFORM_SUBTARGET == .Default

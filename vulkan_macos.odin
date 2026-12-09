@@ -6,6 +6,8 @@ package wind
 import "core:dynlib"
 import "core:strings"
 
+when ODIN_PLATFORM_SUBTARGET == .Default {
+
 Vulkan_Instance :: distinct rawptr
 Vulkan_Physical_Device :: distinct rawptr
 Vulkan_Surface :: distinct u64
@@ -122,9 +124,8 @@ physical_device_presentation_support_vulkan :: proc(
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
 ) -> bool {
-	// MoltenVK exposes no platform-specific queue presentation-support query
-	// (unlike Xlib/Win32). Callers must create a surface and use
-	// vkGetPhysicalDeviceSurfaceSupportKHR instead.
 	_, _, _ = instance, physical_device, queue_family_index
 	return false
 }
+
+} // ODIN_PLATFORM_SUBTARGET == .Default

@@ -30,3 +30,7 @@ tests/
 # Android build output
 examples/android/build/
 examples/android/*.apk
+
+# iOS build output
+examples/ios/build/
+examples/ios/*.app/
