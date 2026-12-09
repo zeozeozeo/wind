@@ -46,13 +46,30 @@ PATH="$BUILD/ndkbin:$PATH" odin build "$DIR" -target:linux_amd64 -subtarget:andr
 	-build-mode:shared -no-entry-point -out:"$BUILD/x86_64/libmain.so" \
 	-extra-linker-flags:"$BUILD/x86_64/glue.o -landroid -llog"
 
+echo "==> java"
+JAVA_SRC=$PWD/android/java
+CLASSES=$BUILD/classes
+DEX=$BUILD/dex
+mkdir -p "$CLASSES" "$DEX"
+if [ -d "$JAVA_SRC" ]; then
+	find "$JAVA_SRC" -name '*.java' >"$BUILD/java-sources.txt"
+	javac -source 8 -target 8 -Xlint:-options -classpath "$API_JAR" -d "$CLASSES" \
+		@"$BUILD/java-sources.txt"
+	"$BT/d8" --lib "$API_JAR" --min-api 24 --output "$DEX" \
+		$(find "$CLASSES" -name '*.class')
+else
+	echo "build_apk: no Java sources at $JAVA_SRC" >&2
+	exit 1
+fi
+
 echo "==> package"
 "$BT/aapt2" link -o "$BUILD/base.apk" -I "$API_JAR" --manifest "$DIR/AndroidManifest.xml"
 STAGE=$BUILD/apk
 mkdir -p "$STAGE/lib/arm64-v8a" "$STAGE/lib/x86_64"
 cp "$BUILD/arm64-v8a/libmain.so" "$STAGE/lib/arm64-v8a/libmain.so"
 cp "$BUILD/x86_64/libmain.so" "$STAGE/lib/x86_64/libmain.so"
-(cd "$STAGE" && zip -q -X "$BUILD/base.apk" lib/arm64-v8a/libmain.so lib/x86_64/libmain.so)
+cp "$DEX/classes.dex" "$STAGE/classes.dex"
+(cd "$STAGE" && zip -q -X "$BUILD/base.apk" lib/arm64-v8a/libmain.so lib/x86_64/libmain.so classes.dex)
 
 KEYSTORE=${WIND_ANDROID_KEYSTORE:-${XDG_CACHE_HOME:-$HOME/.cache}/wind-android/debug.keystore}
 if [ ! -f "$KEYSTORE" ]; then

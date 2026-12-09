@@ -60,4 +60,6 @@ android_main :: proc "c" (app: ^wind.Android_App) {
 
 		time.sleep(16 * time.Millisecond)
 	}
+
+	wind.android_finish()
 }

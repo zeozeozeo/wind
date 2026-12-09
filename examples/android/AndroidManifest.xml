@@ -4,15 +4,18 @@
 
 	<uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
+	<uses-permission android:name="android.permission.VIBRATE" />
+	<uses-permission android:name="android.permission.REORDER_TASKS" />
+
 	<application
-		android:hasCode="false"
+		android:hasCode="true"
 		android:extractNativeLibs="true"
 		android:label="wind">
 
 		<activity
-			android:name="android.app.NativeActivity"
+			android:name="org.odin.wind.WindActivity"
 			android:exported="true"
-			android:configChanges="orientation|keyboardHidden|screenSize"
+			android:configChanges="orientation|keyboardHidden|screenSize|density|screenLayout|smallestScreenSize|uiMode|keyboard|navigation"
 			android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
 			<!-- Name of libmain.so without the "lib" prefix and ".so" suffix. -->

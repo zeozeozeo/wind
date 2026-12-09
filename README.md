@@ -22,6 +22,7 @@ Graphics loaders:
 TODO:
 
 - [ ] iOS
+- [ ] Get rid of Java in Android backend
 
 ## Examples
 
