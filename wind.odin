@@ -12,6 +12,8 @@ MAX_EVENTS :: #config(WIND_MAX_EVENTS, 32)
 PREALLOCATED_MONITORS :: #config(WIND_PREALLOCATED_MONITORS, 0)
 DEBUG :: #config(WIND_DEBUG, false)
 
+WIND_GAME_ACTIVITY :: #config(WIND_GAME_ACTIVITY, false)
+
 @(private)
 KEY_FINAL :: 256
 @(private)
@@ -221,6 +223,45 @@ Touch_Action :: enum u8 {
 	Cancel,
 }
 
+Gamepad_Button :: enum u8 {
+	A,
+	B,
+	X,
+	Y,
+	Back,
+	Guide,
+	Start,
+	Left_Thumb,
+	Right_Thumb,
+	Left_Shoulder,
+	Right_Shoulder,
+	DPad_Up,
+	DPad_Down,
+	DPad_Left,
+	DPad_Right,
+	Count,
+}
+
+Gamepad_Buttons :: bit_set[Gamepad_Button;u16]
+
+Gamepad_Axis :: enum u8 {
+	Left_X,
+	Left_Y,
+	Right_X,
+	Right_Y,
+	Left_Trigger,
+	Right_Trigger,
+	Count,
+}
+
+Gamepad_State :: struct {
+	buttons:                     Gamepad_Buttons,
+	left_x, left_y:              f32,
+	right_x, right_y:            f32,
+	left_trigger, right_trigger: f32,
+	connected:                   bool,
+}
+
 Modifier :: enum u8 {
 	CapsLock,
 	NumLock,
@@ -278,9 +319,15 @@ Event_Type :: enum u8 {
 	Scale_Updated,
 	Monitor_Connected,
 	Monitor_Disconnected,
+	Gamepad_Button_Pressed,
+	Gamepad_Button_Released,
+	Gamepad_Axis_Moved,
+	Gamepad_Connected,
+	Gamepad_Disconnected,
+	Low_Memory,
 	Count,
 }
-Event_Flags :: bit_set[Event_Type;u32]
+Event_Flags :: bit_set[Event_Type;u64]
 
 ALL_EVENT_FLAGS :: Event_Flags {
 	.Key_Pressed,
@@ -311,6 +358,12 @@ ALL_EVENT_FLAGS :: Event_Flags {
 	.Scale_Updated,
 	.Monitor_Connected,
 	.Monitor_Disconnected,
+	.Gamepad_Button_Pressed,
+	.Gamepad_Button_Released,
+	.Gamepad_Axis_Moved,
+	.Gamepad_Connected,
+	.Gamepad_Disconnected,
+	.Low_Memory,
 }
 
 Fullscreen_Mode :: enum u8 {
@@ -616,6 +669,32 @@ Monitor_Event :: struct {
 	connected:    bool,
 }
 
+Gamepad_Button_Event :: struct {
+	using header: Event_Header,
+	index:        int,
+	button:       Gamepad_Button,
+	pressed:      bool,
+}
+
+Gamepad_Axis_Event :: struct {
+	using header: Event_Header,
+	index:        int,
+	axis:         Gamepad_Axis,
+	value:        f32,
+}
+
+Gamepad_Connection_Event :: struct {
+	using header: Event_Header,
+	index:        int,
+	connected:    bool,
+}
+
+/// The OS is reporting low memory; release caches/resources. Edge-triggered:
+/// emitted once per low-memory episode, not continuously.
+Low_Memory_Event :: struct {
+	using header: Event_Header,
+}
+
 /// A single window event. Match it with `switch event in e`.
 Event :: union {
 	Key_Event,
@@ -635,6 +714,10 @@ Event :: union {
 	Data_Drag_Event,
 	Scale_Event,
 	Monitor_Event,
+	Gamepad_Button_Event,
+	Gamepad_Axis_Event,
+	Gamepad_Connection_Event,
+	Low_Memory_Event,
 }
 
 @(require_results)
@@ -683,6 +766,14 @@ event_type :: proc(event: Event) -> Event_Type {
 		return .Scale_Updated
 	case Monitor_Event:
 		return .Monitor_Connected if e.connected else .Monitor_Disconnected
+	case Gamepad_Button_Event:
+		return .Gamepad_Button_Pressed if e.pressed else .Gamepad_Button_Released
+	case Gamepad_Axis_Event:
+		return .Gamepad_Axis_Moved
+	case Gamepad_Connection_Event:
+		return .Gamepad_Connected if e.connected else .Gamepad_Disconnected
+	case Low_Memory_Event:
+		return .Low_Memory
 	case nil:
 		return .None
 	}
@@ -725,6 +816,14 @@ event_window :: proc(event: Event) -> ^Window {
 	case Scale_Event:
 		return e.window
 	case Monitor_Event:
+		return e.window
+	case Gamepad_Button_Event:
+		return e.window
+	case Gamepad_Axis_Event:
+		return e.window
+	case Gamepad_Connection_Event:
+		return e.window
+	case Low_Memory_Event:
 		return e.window
 	case nil:
 	}
@@ -788,6 +887,7 @@ Info :: struct {
 	window_state:           Window_State,
 	mouse_buttons:          [MOUSE_FINAL]Key_State,
 	keyboard:               [KEY_FINAL]Key_State,
+	gamepad_prev:           [16]Gamepad_State,
 	scroll_x, scroll_y:     f32,
 	vector_x, vector_y:     f32,
 	platform:               Platform_Info,
@@ -1020,6 +1120,99 @@ mouse_vector :: proc() -> (x, y: f32) {
 	return info.vector_x, info.vector_y
 }
 
+// ---------------------------------------------------------------------------
+// Gamepads
+// ---------------------------------------------------------------------------
+
+/// Number of gamepads currently connected. Button/axis/connection
+/// changes also arrive as events during polling.
+@(require_results)
+gamepad_count :: proc() -> int {
+	return platform_gamepad_count()
+}
+
+/// State of gamepad `index` (0-based), or `ok == false` if unavailable.
+@(require_results)
+gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	return platform_gamepad_state(index)
+}
+
+@(private)
+gamepad_button_callback :: proc(index: int, button: Gamepad_Button, pressed: bool) {
+	typ := Event_Type.Gamepad_Button_Pressed if pressed else .Gamepad_Button_Released
+	win := info.root
+	if win != nil && typ not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(
+		Gamepad_Button_Event {
+			header = {window = win},
+			index = index,
+			button = button,
+			pressed = pressed,
+		},
+	)
+}
+
+@(private)
+gamepad_axis_callback :: proc(index: int, axis: Gamepad_Axis, value: f32) {
+	win := info.root
+	if win != nil && .Gamepad_Axis_Moved not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(
+		Gamepad_Axis_Event{header = {window = win}, index = index, axis = axis, value = value},
+	)
+}
+
+@(private)
+gamepad_connection_callback :: proc(index: int, connected: bool) {
+	typ := Event_Type.Gamepad_Connected if connected else .Gamepad_Disconnected
+	win := info.root
+	if win != nil && typ not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(
+		Gamepad_Connection_Event{header = {window = win}, index = index, connected = connected},
+	)
+}
+
+poll_gamepad_events :: proc() {
+	if info == nil {return}
+	count := clamp(platform_gamepad_count(), 0, 16)
+	for index in 0 ..< 16 {
+		cur: Gamepad_State
+		has := index < count
+		if has {
+			cur, has = platform_gamepad_state(index)
+		}
+		prev := info.gamepad_prev[index]
+		if has && cur.connected && !prev.connected {
+			gamepad_connection_callback(index, true)
+		} else if prev.connected && (!has || !cur.connected) {
+			gamepad_connection_callback(index, false)
+			info.gamepad_prev[index] = {}
+			continue
+		}
+		if has && cur.connected {
+			for button in Gamepad_Button {
+				if button == .Count {continue}
+				was := button in prev.buttons
+				is_now := button in cur.buttons
+				if was != is_now {gamepad_button_callback(index, button, is_now)}
+			}
+			check_axis := proc(index: int, axis: Gamepad_Axis, prev_v, cur_v: f32) {
+				if abs(cur_v - prev_v) > 0.001 {gamepad_axis_callback(index, axis, cur_v)}
+			}
+			check_axis(index, .Left_X, prev.left_x, cur.left_x)
+			check_axis(index, .Left_Y, prev.left_y, cur.left_y)
+			check_axis(index, .Right_X, prev.right_x, cur.right_x)
+			check_axis(index, .Right_Y, prev.right_y, cur.right_y)
+			check_axis(index, .Left_Trigger, prev.left_trigger, cur.left_trigger)
+			check_axis(index, .Right_Trigger, prev.right_trigger, cur.right_trigger)
+		}
+		if has {
+			info.gamepad_prev[index] = cur
+		} else {
+			info.gamepad_prev[index] = {}
+		}
+	}
+}
+
 @(private)
 reset_prev_state :: proc() {
 	for i in int(Key.Space) ..< KEY_FINAL {
@@ -1201,13 +1394,7 @@ mouse_notify_callback :: proc(win: ^Window, x, y: i32, status: bool) {
 	}
 }
 
-touch_callback :: proc(
-	win: ^Window,
-	id: u32,
-	x, y: i32,
-	pressure: f32,
-	action: Touch_Action,
-) {
+touch_callback :: proc(win: ^Window, id: u32, x, y: i32, pressure: f32, action: Touch_Action) {
 	typ: Event_Type
 	switch action {
 	case .Down:
@@ -1344,6 +1531,12 @@ scale_updated_callback :: proc(win: ^Window, scale_x, scale_y: f32) {
 	if .Scale_Updated not_in win.internal.enabled_events {return}
 
 	event_queue_push_and_call(Scale_Event{header = {window = win}, x = scale_x, y = scale_y})
+}
+
+low_memory_callback :: proc() {
+	win := info.root
+	if win != nil && .Low_Memory not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(Low_Memory_Event{header = {window = win}})
 }
 
 monitor_callback :: proc(win: ^Window, monitor: ^Monitor, connected: bool) {

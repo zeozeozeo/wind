@@ -8,7 +8,7 @@ Cross-platform windowing library for Odin.
 - X11 on Linux, FreeBSD, OpenBSD
 - Wayland on Linux
 - MacOS (Cocoa) (Not fully tested)
-- Android (NativeActivity)
+- Android (NativeActivity or GameActivity, can be switched with `WIND_GAME_ACTIVITY`)
 - WebAssembly
 
 Graphics loaders:
@@ -22,7 +22,7 @@ Graphics loaders:
 TODO:
 
 - [ ] iOS
-- [ ] Get rid of Java in Android backend
+- [ ] Gamepad support on OpenBSD (FreeBSD works)
 
 ## Examples
 

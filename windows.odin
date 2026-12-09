@@ -12,6 +12,7 @@ LOGPIXELSX :: 88
 LOGPIXELSY :: 90
 
 import "base:runtime"
+import "core:dynlib"
 import "core:math"
 import "core:strings"
 import win "core:sys/windows"
@@ -474,6 +475,13 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 
 platform_deinit :: proc() {
 	p := &info.platform
+
+	if win_low_mem_handle != nil {
+		win.CloseHandle(win_low_mem_handle)
+		win_low_mem_handle = nil
+	}
+	win_low_mem_tried = false
+	win_low_mem_active = false
 
 	if WIN_ADVANCED_SMOOTH_RESIZE {
 		_ = win.timeEndPeriod(1)
@@ -1044,6 +1052,8 @@ platform_poll_events :: proc() {
 		_ = win.TranslateMessage(&msg)
 		_ = win.DispatchMessageW(&msg)
 	}
+	windows_poll_low_memory()
+	poll_gamepad_events()
 }
 
 platform_wait_for_event :: proc(wait_ms: i32) {
@@ -1051,6 +1061,7 @@ platform_wait_for_event :: proc(wait_ms: i32) {
 	timeout := wait_ms < 0 ? win.INFINITE : win.DWORD(wait_ms)
 	_ = win.MsgWaitForMultipleObjects(0, nil, win.FALSE, timeout, win.QS_ALLINPUT)
 	if info.platform.stop_flag {info.platform.stop_flag = false}
+	poll_gamepad_events()
 }
 
 platform_stop_check_events :: proc() {
@@ -1739,10 +1750,10 @@ monitor_enum_proc :: proc "system" (
 	if win.GetDpiForMonitor(hmon, .MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y) == 0 {
 		scale_x = f32(dpi_x) / 96
 		scale_y = f32(dpi_y) / 96
-	} else if hdc := win.GetDC(nil); hdc != nil {
-		caps_x := win.GetDeviceCaps(hdc, LOGPIXELSX)
-		caps_y := win.GetDeviceCaps(hdc, LOGPIXELSY)
-		_ = win.ReleaseDC(nil, hdc)
+	} else if dc := win.GetDC(nil); dc != nil {
+		caps_x := win.GetDeviceCaps(dc, LOGPIXELSX)
+		caps_y := win.GetDeviceCaps(dc, LOGPIXELSY)
+		_ = win.ReleaseDC(nil, dc)
 		if caps_x > 0 && caps_y > 0 {
 			scale_x = f32(caps_x) / 96
 			scale_y = f32(caps_y) / 96
@@ -2251,4 +2262,121 @@ platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
 	if ctx == nil {return nil}
 	if ctx.kind == .EGL {return ctx.egl_context}
 	return rawptr(ctx.ctx)
+}
+
+// ---------------------------------------------------------------------------
+// Gamepads (XInput, loaded dynamically — XInputGetState)
+// ---------------------------------------------------------------------------
+
+@(private = "file")
+XInput_Gamepad :: struct {
+	buttons:    u16,
+	l_trigger:  u8,
+	r_trigger:  u8,
+	thumb_lx:   i16,
+	thumb_ly:   i16,
+	thumb_rx:   i16,
+	thumb_ry:   i16,
+	reserved_1: u8,
+	reserved_2: u8,
+}
+
+@(private = "file")
+XInput_State :: struct {
+	packet: u32,
+	pad:    XInput_Gamepad,
+}
+
+@(private = "file")
+xinput_proc_state: proc "c" (index: u32, state: ^XInput_State) -> u32
+@(private = "file")
+xinput_tried: bool
+
+@(private = "file")
+xinput_load :: proc() -> bool {
+	if xinput_tried {return xinput_proc_state != nil}
+	xinput_tried = true
+	for name in ([?]cstring{"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
+		lib, ok := dynlib.load_library(string(name))
+		if !ok {continue}
+		ptr, found := dynlib.symbol_address(lib, "XInputGetState")
+		if found && ptr != nil {
+			xinput_proc_state = (proc "c" (index: u32, state: ^XInput_State) -> u32)(ptr)
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+xinput_convert :: proc(pad: ^XInput_Gamepad) -> Gamepad_State {
+	st: Gamepad_State
+	st.connected = true
+	if pad.buttons & 0x0001 != 0 {st.buttons += {.DPad_Up}}
+	if pad.buttons & 0x0002 != 0 {st.buttons += {.DPad_Down}}
+	if pad.buttons & 0x0004 != 0 {st.buttons += {.DPad_Left}}
+	if pad.buttons & 0x0008 != 0 {st.buttons += {.DPad_Right}}
+	if pad.buttons & 0x0010 != 0 {st.buttons += {.Start}}
+	if pad.buttons & 0x0020 != 0 {st.buttons += {.Back}}
+	if pad.buttons & 0x0040 != 0 {st.buttons += {.Left_Thumb}}
+	if pad.buttons & 0x0080 != 0 {st.buttons += {.Right_Thumb}}
+	if pad.buttons & 0x0100 != 0 {st.buttons += {.Left_Shoulder}}
+	if pad.buttons & 0x0200 != 0 {st.buttons += {.Right_Shoulder}}
+	if pad.buttons & 0x0400 != 0 {st.buttons += {.Guide}}
+	if pad.buttons & 0x1000 != 0 {st.buttons += {.A}}
+	if pad.buttons & 0x2000 != 0 {st.buttons += {.B}}
+	if pad.buttons & 0x4000 != 0 {st.buttons += {.X}}
+	if pad.buttons & 0x8000 != 0 {st.buttons += {.Y}}
+	// XInput thumb Y grows upward; wind reports screen coordinates (Y down).
+	st.left_x = f32(pad.thumb_lx) / 32767.0
+	st.left_y = -f32(pad.thumb_ly) / 32767.0
+	st.right_x = f32(pad.thumb_rx) / 32767.0
+	st.right_y = -f32(pad.thumb_ry) / 32767.0
+	st.left_trigger = f32(pad.l_trigger) / 255.0
+	st.right_trigger = f32(pad.r_trigger) / 255.0
+	return st
+}
+
+platform_gamepad_count :: proc() -> int {
+	if !xinput_load() {return 0}
+	n := 0
+	for i in 0 ..< 4 {
+		state: XInput_State
+		if xinput_proc_state(u32(i), &state) == 0 {n += 1}
+	}
+	return n
+}
+
+platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	if index < 0 || index >= 4 || !xinput_load() {return {}, false}
+	raw: XInput_State
+	if xinput_proc_state(u32(index), &raw) != 0 {return {}, false}
+	return xinput_convert(&raw.pad), true
+}
+
+@(private = "file")
+win_low_mem_handle: win.HANDLE
+@(private = "file")
+win_low_mem_active: bool
+@(private = "file")
+win_low_mem_tried: bool
+
+@(private = "file")
+windows_poll_low_memory :: proc() {
+	if !win_low_mem_tried {
+		win_low_mem_tried = true
+		win_low_mem_handle = win.CreateMemoryResourceNotification(.LowMemoryResourceNotification)
+	}
+	if win_low_mem_handle == nil {return}
+	state: win.BOOL
+	if win.QueryMemoryResourceNotification(win_low_mem_handle, (win.PBOOL)(&state)) ==
+	   false {return}
+	if state {
+		if !win_low_mem_active {
+			win_low_mem_active = true
+			low_memory_callback()
+		}
+	} else {
+		win_low_mem_active = false
+	}
 }

@@ -1,7 +1,7 @@
 package main
 
-import "core:fmt"
 import wind "../.."
+import "core:fmt"
 
 main :: proc() {
 	if err := wind.init("odin-wind"); err != .None {
@@ -23,7 +23,7 @@ main :: proc() {
 		wind.poll_events()
 		for {
 			e, ok := wind.window_check_event(win)
-			if !ok { break }
+			if !ok {break}
 			#partial switch event in e {
 			case wind.Key_Event:
 				fmt.println("key:", event.key)

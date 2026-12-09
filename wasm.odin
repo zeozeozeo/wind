@@ -908,6 +908,8 @@ platform_poll_events :: proc() {
 	// DOM events are delivered asynchronously by the browser between frames;
 	// there is no native queue to drain here.
 	reset_prev_state()
+	wasm_refresh_gamepads()
+	poll_gamepad_events()
 }
 
 platform_wait_for_event :: proc(wait_ms: i32) {
@@ -1713,3 +1715,70 @@ window_wayland :: proc(win: ^Window) -> rawptr {return nil}
 
 
 key_map_phys :: proc(key: Key) -> Key {return key}
+
+// Gamepads (navigator.getGamepads()).
+@(private = "file")
+wasm_gamepads: [16]Gamepad_State
+@(private = "file")
+wasm_gamepad_count_cached: int
+@(private = "file")
+wasm_gamepads_primed: bool
+
+@(private = "file")
+wasm_refresh_gamepads :: proc() {
+	wasm_gamepads_primed = true
+	n := 0
+	button_map := [17]Gamepad_Button {
+		.A,
+		.B,
+		.X,
+		.Y,
+		.Left_Shoulder,
+		.Right_Shoulder,
+		.Count, // 6: left trigger (analog value below)
+		.Count, // 7: right trigger
+		.Back,
+		.Start,
+		.Left_Thumb,
+		.Right_Thumb,
+		.DPad_Up,
+		.DPad_Down,
+		.DPad_Left,
+		.DPad_Right,
+		.Guide,
+	}
+	for i in 0 ..< 16 {
+		js_state: wasm_js.Gamepad_State
+		if !wasm_js.get_gamepad_state(i, &js_state) || !js_state.connected {continue}
+		st: Gamepad_State
+		st.connected = true
+		for bi in 0 ..< min(js_state.button_count, 17) {
+			btn := &js_state.buttons[bi]
+			if bi == 6 {
+				st.left_trigger = clamp(f32(btn.value), 0, 1)
+			} else if bi == 7 {
+				st.right_trigger = clamp(f32(btn.value), 0, 1)
+			} else if btn.pressed && button_map[bi] != .Count {
+				st.buttons += {button_map[bi]}
+			}
+		}
+		if js_state.axis_count > 0 {st.left_x = f32(js_state.axes[0])}
+		if js_state.axis_count > 1 {st.left_y = f32(js_state.axes[1])}
+		if js_state.axis_count > 2 {st.right_x = f32(js_state.axes[2])}
+		if js_state.axis_count > 3 {st.right_y = f32(js_state.axes[3])}
+		wasm_gamepads[n] = st
+		n += 1
+	}
+	wasm_gamepad_count_cached = n
+}
+
+platform_gamepad_count :: proc() -> int {
+	if !wasm_gamepads_primed {wasm_refresh_gamepads()}
+	return wasm_gamepad_count_cached
+}
+
+platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	if !wasm_gamepads_primed {wasm_refresh_gamepads()}
+	if index < 0 || index >= wasm_gamepad_count_cached {return {}, false}
+	return wasm_gamepads[index], true
+}

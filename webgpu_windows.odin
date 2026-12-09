@@ -4,7 +4,6 @@
 package wind
 
 import "core:dynlib"
-import win "core:sys/windows"
 
 WebGPU_Instance :: distinct rawptr
 WebGPU_Surface :: distinct rawptr

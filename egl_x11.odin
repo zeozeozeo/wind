@@ -46,7 +46,8 @@ x11_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	}
 	config: egl.Config
 	num: i32
-	if egl.ChooseConfig(d, &config_attribs[0], &config, 1, &num) == false || num == 0 {return nil}
+	if egl.ChooseConfig(d, &config_attribs[0], &config, 1, &num) == false ||
+	   num == 0 {return nil}
 
 	egl.BindAPI(egl.OPENGL_API)
 	ctx_attribs := [5]i32 {

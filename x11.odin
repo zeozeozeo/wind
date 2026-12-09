@@ -327,7 +327,8 @@ x11_deinit :: proc() {
 	}
 
 	if p.display != nil {
-		if p.hidden_cursor != 0 {xlib.FreeCursor(p.display, p.hidden_cursor); p.hidden_cursor = 0}
+		if p.hidden_cursor !=
+		   0 {xlib.FreeCursor(p.display, p.hidden_cursor); p.hidden_cursor = 0}
 		if p.helper_window != 0 {
 			xlib.DestroyWindow(p.display, p.helper_window)
 		}
@@ -522,7 +523,12 @@ x11_window_resize :: proc(win: ^Window, w, h: i32) {
 		sh.flags = {.PMinSize, .PMaxSize}
 		sh.min_width = w; sh.max_width = w
 		sh.min_height = h; sh.max_height = h
-		xlib.SetWMSizeHints(info.platform.display, win.src.window, &sh, xlib.XA_WM_NORMAL_HINTS)
+		xlib.SetWMSizeHints(
+			info.platform.display,
+			win.src.window,
+			&sh,
+			xlib.XA_WM_NORMAL_HINTS,
+		)
 	}
 }
 
@@ -1177,7 +1183,8 @@ handle_event :: proc() {
 		key_callback(win, key, win.internal.mod, false, false)
 
 	case .ButtonPress:
-		scroll := ev.xbutton.button >= xlib.MouseButton.Button4 && ev.xbutton.button <= .Button5
+		scroll :=
+			ev.xbutton.button >= xlib.MouseButton.Button4 && ev.xbutton.button <= .Button5
 		scroll_x, scroll_y: f32
 		value: Mouse_Button
 		switch ev.xbutton.button {
@@ -1201,7 +1208,8 @@ handle_event :: proc() {
 		mouse_button_callback(win, value, true)
 
 	case .ButtonRelease:
-		if ev.xbutton.button >= xlib.MouseButton.Button4 && ev.xbutton.button <= .Button5 {return}
+		if ev.xbutton.button >= xlib.MouseButton.Button4 &&
+		   ev.xbutton.button <= .Button5 {return}
 		value: Mouse_Button
 		switch ev.xbutton.button {
 		case .Button1:
@@ -1258,7 +1266,8 @@ handle_event :: proc() {
 		   ev.xclient.message_type == p.atoms.wm_protocols &&
 		   ev.xclient.data.l[0] == int(p.atoms.net_wm_sync_request) {
 			window_refresh_callback(win, 0, 0, win.w, win.h)
-			win.src.counter_value = i64(ev.xclient.data.l[2]) | (i64(ev.xclient.data.l[3]) << 32)
+			win.src.counter_value =
+				i64(ev.xclient.data.l[2]) | (i64(ev.xclient.data.l[3]) << 32)
 			value: XSyncValue
 			SyncIntToValue(&value, i32(win.src.counter_value))
 			SyncSetCounter(d, win.src.counter, value)
@@ -1478,7 +1487,8 @@ handle_event :: proc() {
 window_check_mode :: proc(win: ^Window) {
 	if x11_window_is_minimized(win) && .Window_Minimized in win.internal.enabled_events {
 		window_minimized_callback(win)
-	} else if x11_window_is_maximized(win) && .Window_Maximized in win.internal.enabled_events {
+	} else if x11_window_is_maximized(win) &&
+	   .Window_Maximized in win.internal.enabled_events {
 		window_maximized_callback(win, win.x, win.y, win.w, win.h)
 	} else if ((.Minimize in win.internal.flags && !x11_window_is_maximized(win)) ||
 		   (.Maximize in win.internal.flags && !x11_window_is_maximized(win))) &&
@@ -1600,7 +1610,8 @@ x11_write_clipboard :: proc(data: Transfer_Data) -> bool {
 x11_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
 	d := info.platform.display
 	if len(info.platform.unix_clipboard.data) > 0 &&
-	   xlib.GetSelectionOwner(d, info.platform.atoms.clipboard) == info.platform.helper_window {
+	   xlib.GetSelectionOwner(d, info.platform.atoms.clipboard) ==
+		   info.platform.helper_window {
 		return clone_transfer_data(info.platform.unix_clipboard), true
 	}
 
@@ -1671,7 +1682,8 @@ x11_window_create_surface_ptr :: proc(
 	surface.format = format
 
 	attr: xlib.XWindowAttributes
-	if xlib.GetWindowAttributes(info.platform.display, win.src.window, &attr) == 0 {return false}
+	if xlib.GetWindowAttributes(info.platform.display, win.src.window, &attr) ==
+	   0 {return false}
 
 	surface.native.bitmap = xlib.CreateImage(
 		info.platform.display,
@@ -1691,7 +1703,12 @@ x11_window_create_surface_ptr :: proc(
 	return true
 }
 
-x11_create_surface_ptr :: proc(data: []u8, w, h: i32, format: Format, surface: ^Surface) -> bool {
+x11_create_surface_ptr :: proc(
+	data: []u8,
+	w, h: i32,
+	format: Format,
+	surface: ^Surface,
+) -> bool {
 	return x11_window_create_surface_ptr(info.root, data, w, h, format, surface)
 }
 
@@ -2292,7 +2309,8 @@ x11_window_set_context_opengl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
 		win.src.gl_context = nil
 		return true
 	}
-	if i32(MakeCurrent(info.platform.display, GLX_Drawable(uint(win.src.window)), ctx.ctx)) == 0 {
+	if i32(MakeCurrent(info.platform.display, GLX_Drawable(uint(win.src.window)), ctx.ctx)) ==
+	   0 {
 		return false
 	}
 	win.src.gl_context = ctx
@@ -2312,7 +2330,9 @@ x11_window_swap_buffers_opengl :: proc(win: ^Window) {
 }
 
 x11_get_current_context_opengl :: proc() -> rawptr {return rawptr(GetCurrentContext())}
-x11_get_current_surface_opengl :: proc() -> rawptr {return rawptr(uintptr(GetCurrentDrawable()))}
+x11_get_current_surface_opengl :: proc() -> rawptr {return rawptr(
+		uintptr(GetCurrentDrawable()),
+	)}
 
 x11_window_swap_interval_opengl :: proc(win: ^Window, interval: i32) {
 	load_glx_procs()

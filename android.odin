@@ -35,20 +35,95 @@ ANativeWindow_Buffer :: struct {
 	reserved:                      [6]u32,
 }
 
-Android_App :: struct {
-	userData:         rawptr,
-	onAppCmd:         proc "c" (app: ^Android_App, cmd: i32),
-	onInputEvent:     proc "c" (app: ^Android_App, event: ^AInput_Event) -> i32,
-	activity:         ^Android_Activity,
-	config:           ^AConfiguration,
-	savedState:       rawptr,
-	savedStateSize:   uint,
-	looper:           ^ALooper,
-	inputQueue:       ^AInputQueue,
-	window:           ^ANativeWindow,
-	contentRect:      ARect,
-	activityState:    i32,
-	destroyRequested: i32,
+Android_GA_Pointer_Axes :: struct {
+	id:          i32,
+	tool_type:   i32,
+	axis_values: [48]f32,
+	raw_x:       f32,
+	raw_y:       f32,
+}
+
+Android_GA_Key_Event :: struct {
+	device_id:    i32,
+	source:       i32,
+	action:       i32,
+	event_time:   i64,
+	down_time:    i64,
+	flags:        i32,
+	meta_state:   i32,
+	modifiers:    i32,
+	repeat_count: i32,
+	key_code:     i32,
+	scan_code:    i32,
+	unicode_char: i32,
+}
+
+Android_GA_Motion_Event :: struct {
+	device_id:              i32,
+	source:                 i32,
+	action:                 i32,
+	event_time:             i64,
+	down_time:              i64,
+	flags:                  i32,
+	meta_state:             i32,
+	action_button:          i32,
+	button_state:           i32,
+	classification:         i32,
+	edge_flags:             i32,
+	pointer_count:          u32,
+	pointers:               [8]Android_GA_Pointer_Axes,
+	history_size:           i32,
+	historical_times_ms:    [^]i64,
+	historical_times_ns:    [^]i64,
+	historical_axis_values: [^]f32,
+	precision_x:            f32,
+	precision_y:            f32,
+}
+
+Android_Input_Buffer_GA :: struct {
+	motion_events:       [^]Android_GA_Motion_Event,
+	motion_events_count: u64,
+	motion_buffer_size:  u64,
+	key_events:          [^]Android_GA_Key_Event,
+	key_events_count:    u64,
+	key_buffer_size:     u64,
+}
+
+when WIND_GAME_ACTIVITY {
+	Android_App :: struct {
+		userData:                rawptr,
+		onAppCmd:                proc "c" (app: ^Android_App, cmd: i32),
+		activity:                ^Android_Activity,
+		config:                  ^AConfiguration,
+		savedState:              rawptr,
+		savedStateSize:          uint,
+		looper:                  ^ALooper,
+		window:                  ^ANativeWindow,
+		contentRect:             ARect,
+		softwareKeyboardVisible: bool,
+		editorAction:            i32,
+		activityState:           i32,
+		destroyRequested:        i32,
+		inputBuffers:            [2]Android_Input_Buffer_GA,
+		currentInputBuffer:      i32,
+		textInputState:          i32,
+	}
+} else {
+	Android_App :: struct {
+		userData:         rawptr,
+		onAppCmd:         proc "c" (app: ^Android_App, cmd: i32),
+		onInputEvent:     proc "c" (app: ^Android_App, event: ^AInput_Event) -> i32,
+		activity:         ^Android_Activity,
+		config:           ^AConfiguration,
+		savedState:       rawptr,
+		savedStateSize:   uint,
+		looper:           ^ALooper,
+		inputQueue:       ^AInputQueue,
+		window:           ^ANativeWindow,
+		contentRect:      ARect,
+		activityState:    i32,
+		destroyRequested: i32,
+	}
 }
 
 Android_Activity :: struct {
@@ -73,46 +148,63 @@ Android_Poll_Source :: struct {
 foreign import android "system:android"
 @(default_calling_convention = "c")
 foreign android {
-	ANativeWindow_getWidth            :: proc(w: ^ANativeWindow) -> i32 ---
-	ANativeWindow_getHeight           :: proc(w: ^ANativeWindow) -> i32 ---
-	ANativeWindow_lock                :: proc(w: ^ANativeWindow, out_buffer: ^ANativeWindow_Buffer, dirty: rawptr) -> i32 ---
-	ANativeWindow_unlockAndPost       :: proc(w: ^ANativeWindow) -> i32 ---
-	ANativeWindow_setBuffersGeometry  :: proc(w: ^ANativeWindow, width, height, format: i32) -> i32 ---
-	ANativeWindow_acquire             :: proc(w: ^ANativeWindow) ---
-	ANativeWindow_release             :: proc(w: ^ANativeWindow) ---
-	ALooper_pollOnce                  :: proc(timeout_ms: i32, out_fd: ^i32, out_events: ^i32, out_data: ^rawptr) -> i32 ---
-	ALooper_addFd                     :: proc(looper: ^ALooper, fd: i32, ident: i32, events: i32, callback: rawptr, data: rawptr) -> i32 ---
-	ALooper_removeFd                  :: proc(looper: ^ALooper, fd: i32) -> i32 ---
-	AInputEvent_getType               :: proc(e: ^AInput_Event) -> i32 ---
-	AInputEvent_getSource             :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getAction               :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getKeyCode              :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getMetaState            :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getRepeatCount          :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getFlags                :: proc(e: ^AInput_Event) -> i32 ---
-	AKeyEvent_getScanCode             :: proc(e: ^AInput_Event) -> i32 ---
-	AMotionEvent_getAction            :: proc(e: ^AInput_Event) -> i32 ---
-	AMotionEvent_getActionButton      :: proc(e: ^AInput_Event) -> i32 ---
-	AMotionEvent_getButtonState       :: proc(e: ^AInput_Event) -> i32 ---
-	AMotionEvent_getMetaState         :: proc(e: ^AInput_Event) -> i32 ---
-	AMotionEvent_getPointerCount      :: proc(e: ^AInput_Event) -> uint ---
-	AMotionEvent_getPointerId         :: proc(e: ^AInput_Event, index: uint) -> i32 ---
-	AMotionEvent_getToolType          :: proc(e: ^AInput_Event, index: uint) -> i32 ---
-	AMotionEvent_getX                 :: proc(e: ^AInput_Event, index: uint) -> f32 ---
-	AMotionEvent_getY                 :: proc(e: ^AInput_Event, index: uint) -> f32 ---
-	AMotionEvent_getPressure          :: proc(e: ^AInput_Event, index: uint) -> f32 ---
-	AMotionEvent_getAxisValue         :: proc(e: ^AInput_Event, axis: i32, index: uint) -> f32 ---
-	AMotionEvent_getHistorySize       :: proc(e: ^AInput_Event) -> uint ---
-	AMotionEvent_getHistoricalX       :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
-	AMotionEvent_getHistoricalY       :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
+	ANativeWindow_getWidth :: proc(w: ^ANativeWindow) -> i32 ---
+	ANativeWindow_getHeight :: proc(w: ^ANativeWindow) -> i32 ---
+	ANativeWindow_lock :: proc(w: ^ANativeWindow, out_buffer: ^ANativeWindow_Buffer, dirty: rawptr) -> i32 ---
+	ANativeWindow_unlockAndPost :: proc(w: ^ANativeWindow) -> i32 ---
+	ANativeWindow_setBuffersGeometry :: proc(w: ^ANativeWindow, width, height, format: i32) -> i32 ---
+	ANativeWindow_acquire :: proc(w: ^ANativeWindow) ---
+	ANativeWindow_release :: proc(w: ^ANativeWindow) ---
+	ALooper_pollOnce :: proc(timeout_ms: i32, out_fd: ^i32, out_events: ^i32, out_data: ^rawptr) -> i32 ---
+	ALooper_addFd :: proc(looper: ^ALooper, fd: i32, ident: i32, events: i32, callback: rawptr, data: rawptr) -> i32 ---
+	ALooper_removeFd :: proc(looper: ^ALooper, fd: i32) -> i32 ---
+	AInputEvent_getType :: proc(e: ^AInput_Event) -> i32 ---
+	AInputEvent_getSource :: proc(e: ^AInput_Event) -> i32 ---
+	AInputEvent_getDeviceId :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getAction :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getKeyCode :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getMetaState :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getRepeatCount :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getFlags :: proc(e: ^AInput_Event) -> i32 ---
+	AKeyEvent_getScanCode :: proc(e: ^AInput_Event) -> i32 ---
+	AMotionEvent_getAction :: proc(e: ^AInput_Event) -> i32 ---
+	AMotionEvent_getActionButton :: proc(e: ^AInput_Event) -> i32 ---
+	AMotionEvent_getButtonState :: proc(e: ^AInput_Event) -> i32 ---
+	AMotionEvent_getMetaState :: proc(e: ^AInput_Event) -> i32 ---
+	AMotionEvent_getPointerCount :: proc(e: ^AInput_Event) -> uint ---
+	AMotionEvent_getPointerId :: proc(e: ^AInput_Event, index: uint) -> i32 ---
+	AMotionEvent_getToolType :: proc(e: ^AInput_Event, index: uint) -> i32 ---
+	AMotionEvent_getX :: proc(e: ^AInput_Event, index: uint) -> f32 ---
+	AMotionEvent_getY :: proc(e: ^AInput_Event, index: uint) -> f32 ---
+	AMotionEvent_getPressure :: proc(e: ^AInput_Event, index: uint) -> f32 ---
+	AMotionEvent_getAxisValue :: proc(e: ^AInput_Event, axis: i32, index: uint) -> f32 ---
+	AMotionEvent_getHistorySize :: proc(e: ^AInput_Event) -> uint ---
+	AMotionEvent_getHistoricalX :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
+	AMotionEvent_getHistoricalY :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
 	AMotionEvent_getHistoricalPressure :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
-	AConfiguration_getDensity         :: proc(c: ^AConfiguration) -> i32 ---
-	AConfiguration_getScreenWidthDp   :: proc(c: ^AConfiguration) -> i32 ---
-	AConfiguration_getScreenHeightDp  :: proc(c: ^AConfiguration) -> i32 ---
-	ANativeActivity_showSoftInput     :: proc(a: ^Android_Activity, flags: u32) ---
-	ANativeActivity_hideSoftInput     :: proc(a: ^Android_Activity, flags: u32) ---
-	ANativeActivity_setWindowFlags   :: proc(a: ^Android_Activity, add_flags, remove_flags: u32) ---
-	ANativeActivity_finish           :: proc(a: ^Android_Activity) ---
+	AConfiguration_getDensity :: proc(c: ^AConfiguration) -> i32 ---
+	AConfiguration_getScreenWidthDp :: proc(c: ^AConfiguration) -> i32 ---
+	AConfiguration_getScreenHeightDp :: proc(c: ^AConfiguration) -> i32 ---
+	ANativeActivity_showSoftInput :: proc(a: ^Android_Activity, flags: u32) ---
+	ANativeActivity_hideSoftInput :: proc(a: ^Android_Activity, flags: u32) ---
+	ANativeActivity_setWindowFlags :: proc(a: ^Android_Activity, add_flags, remove_flags: u32) ---
+	ANativeActivity_finish :: proc(a: ^Android_Activity) ---
+}
+
+when WIND_GAME_ACTIVITY {
+	foreign import gameactivity "android/game-activity/libgame-activity.a"
+	@(default_calling_convention = "c")
+	foreign gameactivity {
+		GameActivity_setWindowFlags :: proc(activity: rawptr, add_flags, remove_flags: u32) ---
+		GameActivity_finish :: proc(activity: rawptr) ---
+		GameActivity_showSoftInput :: proc(activity: rawptr, flags: u32) ---
+		GameActivity_hideSoftInput :: proc(activity: rawptr, flags: u32) ---
+		android_app_swap_input_buffers :: proc(app: ^Android_App) -> ^Android_Input_Buffer_GA ---
+		android_app_clear_motion_events :: proc(buffer: ^Android_Input_Buffer_GA) ---
+		android_app_clear_key_events :: proc(buffer: ^Android_Input_Buffer_GA) ---
+		android_app_set_motion_event_filter :: proc(app: ^Android_App, filter: rawptr) ---
+		GameActivityMotionEvent_getHistoricalAxisValue :: proc(event: ^Android_GA_Motion_Event, axis: i32, pointer_index: i32, history_pos: i32) -> f32 ---
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +313,14 @@ JNI_NewIntArray :: 179
 @(private = "file")
 JNI_SetIntArrayRegion :: 211
 @(private = "file")
+JNI_GetIntArrayRegion :: 203
+@(private = "file")
+JNI_GetStaticFieldID :: 144
+@(private = "file")
+JNI_GetStaticIntField :: 150
+@(private = "file")
+JNI_GetByteArrayRegion :: 200
+@(private = "file")
 JNI_ExceptionCheck :: 228
 @(private = "file")
 JNI_ExceptionClear :: 17
@@ -312,6 +412,60 @@ AINPUT_SOURCE_STYLUS :: 0x0000_4002
 AMOTION_EVENT_AXIS_HSCROLL :: 0x0a
 @(private = "file")
 AMOTION_EVENT_AXIS_VSCROLL :: 0x0b
+@(private = "file")
+AMOTION_EVENT_AXIS_X :: 0
+@(private = "file")
+AMOTION_EVENT_AXIS_Y :: 1
+@(private = "file")
+AMOTION_EVENT_AXIS_Z :: 11
+@(private = "file")
+AMOTION_EVENT_AXIS_RX :: 12
+@(private = "file")
+AMOTION_EVENT_AXIS_RY :: 13
+@(private = "file")
+AMOTION_EVENT_AXIS_RZ :: 14
+@(private = "file")
+AMOTION_EVENT_AXIS_HAT_X :: 15
+@(private = "file")
+AMOTION_EVENT_AXIS_HAT_Y :: 16
+@(private = "file")
+AMOTION_EVENT_AXIS_LTRIGGER :: 17
+@(private = "file")
+AMOTION_EVENT_AXIS_RTRIGGER :: 18
+@(private = "file")
+AINPUT_SOURCE_GAMEPAD :: 0x0000_0401
+@(private = "file")
+AINPUT_SOURCE_JOYSTICK :: 0x0100_0010
+@(private = "file")
+AKEYCODE_BUTTON_A :: 96
+@(private = "file")
+AKEYCODE_BUTTON_B :: 97
+@(private = "file")
+AKEYCODE_BUTTON_C :: 98
+@(private = "file")
+AKEYCODE_BUTTON_X :: 99
+@(private = "file")
+AKEYCODE_BUTTON_Y :: 100
+@(private = "file")
+AKEYCODE_BUTTON_Z :: 101
+@(private = "file")
+AKEYCODE_BUTTON_L1 :: 102
+@(private = "file")
+AKEYCODE_BUTTON_R1 :: 103
+@(private = "file")
+AKEYCODE_BUTTON_L2 :: 104
+@(private = "file")
+AKEYCODE_BUTTON_R2 :: 105
+@(private = "file")
+AKEYCODE_BUTTON_THUMBL :: 106
+@(private = "file")
+AKEYCODE_BUTTON_THUMBR :: 107
+@(private = "file")
+AKEYCODE_BUTTON_START :: 108
+@(private = "file")
+AKEYCODE_BUTTON_SELECT :: 109
+@(private = "file")
+AKEYCODE_BUTTON_MODE :: 110
 
 @(private = "file")
 AMETA_SHIFT_ON :: 0x1
@@ -330,39 +484,83 @@ AMETA_NUM_LOCK_ON :: 0x0020_0000
 @(private = "file")
 AMETA_SCROLL_LOCK_ON :: 0x0040_0000
 
-// From <android/native_app_glue/android_native_app_glue.h>.
-@(private = "file")
-APP_CMD_INPUT_CHANGED :: 0
-@(private = "file")
-APP_CMD_INIT_WINDOW :: 1
-@(private = "file")
-APP_CMD_TERM_WINDOW :: 2
-@(private = "file")
-APP_CMD_WINDOW_RESIZED :: 3
-@(private = "file")
-APP_CMD_WINDOW_REDRAW_NEEDED :: 4
-@(private = "file")
-APP_CMD_CONTENT_RECT_CHANGED :: 5
-@(private = "file")
-APP_CMD_GAINED_FOCUS :: 6
-@(private = "file")
-APP_CMD_LOST_FOCUS :: 7
-@(private = "file")
-APP_CMD_CONFIG_CHANGED :: 8
-@(private = "file")
-APP_CMD_LOW_MEMORY :: 9
-@(private = "file")
-APP_CMD_START :: 10
-@(private = "file")
-APP_CMD_RESUME :: 11
-@(private = "file")
-APP_CMD_SAVE_STATE :: 12
-@(private = "file")
-APP_CMD_PAUSE :: 13
-@(private = "file")
-APP_CMD_STOP :: 14
-@(private = "file")
-APP_CMD_DESTROY :: 15
+when WIND_GAME_ACTIVITY {
+	@(private = "file")
+	APP_CMD_INPUT_CHANGED :: 0
+	@(private = "file")
+	APP_CMD_INIT_WINDOW :: 1
+	@(private = "file")
+	APP_CMD_TERM_WINDOW :: 2
+	@(private = "file")
+	APP_CMD_WINDOW_RESIZED :: 3
+	@(private = "file")
+	APP_CMD_WINDOW_REDRAW_NEEDED :: 4
+	@(private = "file")
+	APP_CMD_CONTENT_RECT_CHANGED :: 5
+	@(private = "file")
+	APP_CMD_SOFTWARE_KB_VIS_CHANGED :: 6
+	@(private = "file")
+	APP_CMD_GAINED_FOCUS :: 7
+	@(private = "file")
+	APP_CMD_LOST_FOCUS :: 8
+	@(private = "file")
+	APP_CMD_CONFIG_CHANGED :: 9
+	@(private = "file")
+	APP_CMD_LOW_MEMORY :: 10
+	@(private = "file")
+	APP_CMD_START :: 11
+	@(private = "file")
+	APP_CMD_RESUME :: 12
+	@(private = "file")
+	APP_CMD_SAVE_STATE :: 13
+	@(private = "file")
+	APP_CMD_PAUSE :: 14
+	@(private = "file")
+	APP_CMD_STOP :: 15
+	@(private = "file")
+	APP_CMD_DESTROY :: 16
+	@(private = "file")
+	APP_CMD_WINDOW_INSETS_CHANGED :: 17
+	@(private = "file")
+	APP_CMD_EDITOR_ACTION :: 18
+	@(private = "file")
+	APP_CMD_KEY_EVENT :: 19
+	@(private = "file")
+	APP_CMD_TOUCH_EVENT :: 20
+} else {
+	@(private = "file")
+	APP_CMD_INPUT_CHANGED :: 0
+	@(private = "file")
+	APP_CMD_INIT_WINDOW :: 1
+	@(private = "file")
+	APP_CMD_TERM_WINDOW :: 2
+	@(private = "file")
+	APP_CMD_WINDOW_RESIZED :: 3
+	@(private = "file")
+	APP_CMD_WINDOW_REDRAW_NEEDED :: 4
+	@(private = "file")
+	APP_CMD_CONTENT_RECT_CHANGED :: 5
+	@(private = "file")
+	APP_CMD_GAINED_FOCUS :: 6
+	@(private = "file")
+	APP_CMD_LOST_FOCUS :: 7
+	@(private = "file")
+	APP_CMD_CONFIG_CHANGED :: 8
+	@(private = "file")
+	APP_CMD_LOW_MEMORY :: 9
+	@(private = "file")
+	APP_CMD_START :: 10
+	@(private = "file")
+	APP_CMD_RESUME :: 11
+	@(private = "file")
+	APP_CMD_SAVE_STATE :: 12
+	@(private = "file")
+	APP_CMD_PAUSE :: 13
+	@(private = "file")
+	APP_CMD_STOP :: 14
+	@(private = "file")
+	APP_CMD_DESTROY :: 15
+}
 
 @(private = "file")
 LOOPER_ID_MAIN :: 1
@@ -406,14 +604,14 @@ Platform_Info :: struct {
 }
 
 Window_Src :: struct {
-	window:                ^ANativeWindow,
-	gl_context:            ^GL_Context,
-	hidden:                bool,
-	minimized:             bool,
-	maximized:             bool,
-	floating:              bool,
-	min_w, min_h:          i32,
-	max_w, max_h:          i32,
+	window:       ^ANativeWindow,
+	gl_context:   ^GL_Context,
+	hidden:       bool,
+	minimized:    bool,
+	maximized:    bool,
+	floating:     bool,
+	min_w, min_h: i32,
+	max_w, max_h: i32,
 }
 
 Native_Image :: struct {
@@ -429,6 +627,7 @@ Surface :: struct {
 	format:       Format,
 	convert_func: Image_Convert_Func,
 	native:       Native_Image,
+	scratch:      []u8,
 }
 
 GL_Context_Kind :: enum u8 {
@@ -443,6 +642,7 @@ GL_Context :: struct {
 	egl_surface:  egl.Surface,
 	egl_context:  egl.Context,
 	major, minor: i32,
+	visual_id:    i32,
 }
 
 @(private = "file")
@@ -502,6 +702,41 @@ android_egl_load_attempted: bool
 android_ime_active: bool
 @(private = "file")
 android_last_drag_type: Transfer_Type
+@(private = "file")
+android_cached_display_id: i32 = -1
+
+@(private = "file")
+android_gamepads: [4]Gamepad_State
+@(private = "file")
+android_gamepad_devices: [4]i32 = {-1, -1, -1, -1}
+
+@(private = "file")
+Android_Java_Methods :: struct {
+	poll_text:            JNI_Method,
+	poll_key:             JNI_Method,
+	poll_drag:            JNI_Method,
+	poll_drop:            JNI_Method,
+	poll_pointer:         JNI_Method,
+	poll_ime_visible:     JNI_Method,
+	poll_display_changed: JNI_Method,
+	poll_insets:          JNI_Method,
+	unicode_char:         JNI_Method,
+	read_image_clipboard: JNI_Method,
+	display_id:           JNI_Method,
+}
+
+when WIND_GAME_ACTIVITY {
+	@(private = "file")
+	ANDROID_ACTIVITY_JNI_SIG :: "Lcom/google/androidgamesdk/GameActivity;"
+} else {
+	@(private = "file")
+	ANDROID_ACTIVITY_JNI_SIG :: "Landroid/app/NativeActivity;"
+}
+
+@(private = "file")
+android_java_methods: Android_Java_Methods
+@(private = "file")
+android_java_methods_tried: bool
 
 // ---------------------------------------------------------------------------
 // Public Android entry API
@@ -520,13 +755,55 @@ android_init :: proc(
 
 android_show_soft_keyboard :: proc(show: bool) {
 	if android_activity == nil {return}
-	if android_java_ui_bool("showKeyboardUI", "(Landroid/app/NativeActivity;Z)V", show) {
-		android_ime_active = show
-	}
+	_ = android_java_ui_bool("showKeyboardUI", "Z)V", show)
 }
 
 android_finish :: proc() {
-	if android_activity != nil {ANativeActivity_finish(android_activity)}
+	if android_activity == nil {return}
+	when WIND_GAME_ACTIVITY {
+		GameActivity_finish(rawptr(android_activity))
+	} else {
+		ANativeActivity_finish(android_activity)
+	}
+}
+
+@(private = "file")
+android_activity_set_window_flags :: proc(add_flags, remove_flags: u32) {
+	if android_activity == nil {return}
+	when WIND_GAME_ACTIVITY {
+		GameActivity_setWindowFlags(rawptr(android_activity), add_flags, remove_flags)
+	} else {
+		ANativeActivity_setWindowFlags(android_activity, add_flags, remove_flags)
+	}
+}
+
+android_is_game_activity :: proc() -> bool {
+	return WIND_GAME_ACTIVITY
+}
+
+platform_gamepad_count :: proc() -> int {
+	n := 0
+	for d in android_gamepad_devices {if d >= 0 {n += 1}}
+	return n
+}
+
+platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	if index < 0 || index >= len(android_gamepads) {return {}, false}
+	if android_gamepad_devices[index] < 0 {return {}, false}
+	return android_gamepads[index], true
+}
+
+android_copy_saved_state :: proc() -> ([]u8, bool) {
+	if android_app == nil || android_app.savedState == nil || android_app.savedStateSize == 0 {
+		return nil, false
+	}
+	out := make([]u8, int(android_app.savedStateSize))
+	copy(out, (([^]u8)(android_app.savedState))[:int(android_app.savedStateSize)])
+	return out, true
+}
+
+android_window_insets :: proc() -> Rect {
+	return android_read_window_insets()
 }
 
 // ---------------------------------------------------------------------------
@@ -726,18 +1003,18 @@ android_key_from_code :: proc(code: i32) -> Key {
 @(private = "file")
 android_key_char :: proc(code: i32, shift, caps: bool) -> u32 {
 	upper := shift != caps
-	if code >= 29 && code <= 54 { // A..Z
+	if code >= 29 && code <= 54 { 	// A..Z
 		c := u32('a') + u32(code - 29)
 		return upper ? c - 32 : c
 	}
-	if code >= 7 && code <= 16 { // 0..9
+	if code >= 7 && code <= 16 { 	// 0..9
 		if shift {
 			symbols := ")!@#$%^&*("
 			return u32(symbols[int(code - 7)])
 		}
 		return u32('0') + u32(code - 7)
 	}
-	if code >= 144 && code <= 153 { // numpad 0..9
+	if code >= 144 && code <= 153 { 	// numpad 0..9
 		return u32('0') + u32(code - 144)
 	}
 	lower, upper_ch: u32
@@ -806,9 +1083,11 @@ android_unicode_key_char :: proc(code, meta: i32) -> u32 {
 	defer android_jni_pop_local_frame(env)
 	cls := android_jni_get_object_class(env, android_activity.clazz)
 	if cls == nil {return 0}
-	method := android_jni_get_static_method(env, cls, "unicodeChar", "(II)I")
+	android_ensure_java_methods(env, cls)
+	method := android_java_methods.unicode_char
 	if method == nil {return 0}
 	value := android_jni_call_static_int_2(env, cls, method, code, meta)
+	if android_jni_exception_check(env) {return 0}
 	return value > 0 ? u32(value) : 0
 }
 
@@ -843,12 +1122,24 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 
 	android_activity = android_app.activity
 	android_app.onAppCmd = android_on_app_cmd
-	android_app.onInputEvent = android_on_input_event
+	when !WIND_GAME_ACTIVITY {
+		android_app.onInputEvent = android_on_input_event
+	}
+	when WIND_GAME_ACTIVITY {
+		android_app_set_motion_event_filter(android_app, nil)
+	}
 	android_close_sent = false
 	android_primary_touch = -1
-	android_last_density = android_app.config != nil ? AConfiguration_getDensity(android_app.config) : 0
+	android_last_density =
+		android_app.config != nil ? AConfiguration_getDensity(android_app.config) : 0
 	android_mouse_valid = false
 	android_mouse_button_state = 0
+	android_poll_context = runtime.default_context()
+	android_gamepads = {}
+	android_gamepad_devices = {-1, -1, -1, -1}
+	android_cached_display_id = -1
+	android_java_methods = {}
+	android_java_methods_tried = false
 
 	if posix.pipe(&android_stop_pipe) == .OK {
 		android_stop_valid = true
@@ -878,7 +1169,9 @@ platform_deinit :: proc() {
 			ALooper_removeFd(android_app.looper, i32(android_stop_pipe[0]))
 		}
 		android_app.onAppCmd = nil
-		android_app.onInputEvent = nil
+		when !WIND_GAME_ACTIVITY {
+			android_app.onInputEvent = nil
+		}
 	}
 	android_stop_registered = false
 	if android_stop_valid {
@@ -894,21 +1187,21 @@ platform_deinit :: proc() {
 		egl.Terminate(android_egl_display)
 		android_egl_display = nil
 	}
-	if android_gles_lib != nil {
-		dynlib.unload_library(android_gles_lib)
-		android_gles_lib = nil
-	}
+	android_gles_lib = nil
 	android_gles_load_attempted = false
-	if android_egl_lib != nil {
-		dynlib.unload_library(android_egl_lib)
-		android_egl_lib = nil
-	}
+	android_egl_lib = nil
 	android_egl_load_attempted = false
-	if vulkan_lib != nil {
-		dynlib.unload_library(vulkan_lib)
-		vulkan_lib = nil
-	}
+	vulkan_lib = nil
 	vulkan_load_attempted = false
+	android_vulkan_surface = {}
+	android_poll_context = runtime.default_context()
+	android_gamepads = {}
+	android_gamepad_devices = {-1, -1, -1, -1}
+	android_cached_display_id = -1
+	android_java_methods = {}
+	android_java_methods_tried = false
+	android_last_drag_type = .None
+	android_release_webgpu_window()
 
 	android_win = nil
 	android_window = nil
@@ -926,6 +1219,20 @@ platform_deinit :: proc() {
 android_on_app_cmd :: proc "c" (app: ^Android_App, cmd: i32) {
 	context = android_poll_context
 	win := android_win
+	when WIND_GAME_ACTIVITY {
+		switch cmd {
+		case APP_CMD_SOFTWARE_KB_VIS_CHANGED:
+			android_ime_active = app.softwareKeyboardVisible
+			return
+		case APP_CMD_KEY_EVENT, APP_CMD_TOUCH_EVENT:
+			return
+		case APP_CMD_WINDOW_INSETS_CHANGED:
+			android_poll_monitors_impl()
+			return
+		case APP_CMD_EDITOR_ACTION:
+			return
+		}
+	}
 	switch cmd {
 	case APP_CMD_INIT_WINDOW:
 		android_window = app.window
@@ -947,12 +1254,18 @@ android_on_app_cmd :: proc "c" (app: ^Android_App, cmd: i32) {
 		android_poll_monitors_impl()
 
 	case APP_CMD_TERM_WINDOW:
+		if android_vulkan_surface != 0 {
+			if win != nil && win.src.window != nil {ANativeWindow_release(win.src.window)}
+			android_vulkan_surface = {}
+		}
+		android_release_webgpu_window()
+		if win != nil {window_refresh_callback(win, 0, 0, win.w, win.h)}
 		if win != nil && win.src.gl_context != nil && win.src.gl_context.egl_surface != nil {
-			egl.MakeCurrent(win.src.gl_context.egl_display, nil, nil, nil)
-			egl.DestroySurface(
-				win.src.gl_context.egl_display,
-				win.src.gl_context.egl_surface,
-			)
+			if win.src.gl_context.egl_context != nil &&
+			   egl.GetCurrentContext() == win.src.gl_context.egl_context {
+				egl.MakeCurrent(win.src.gl_context.egl_display, nil, nil, nil)
+			}
+			egl.DestroySurface(win.src.gl_context.egl_display, win.src.gl_context.egl_surface)
 			win.src.gl_context.egl_surface = nil
 		}
 		if win != nil {win.src.window = nil}
@@ -978,6 +1291,7 @@ android_on_app_cmd :: proc "c" (app: ^Android_App, cmd: i32) {
 	case APP_CMD_LOST_FOCUS:
 		if win != nil {
 			win.internal.mod = {}
+			android_release_pointer_state(win)
 			window_focus_callback(win, false)
 		}
 
@@ -997,7 +1311,13 @@ android_on_app_cmd :: proc "c" (app: ^Android_App, cmd: i32) {
 			}
 		}
 
+	case APP_CMD_LOW_MEMORY:
+		low_memory_callback()
+
+	case APP_CMD_SAVE_STATE:
+
 	case APP_CMD_PAUSE, APP_CMD_STOP:
+		if win != nil {android_release_pointer_state(win)}
 		if win != nil && !win.src.minimized {
 			win.src.minimized = true
 			window_minimized_callback(win)
@@ -1036,7 +1356,7 @@ platform_poll_events :: proc() {
 		}
 	}
 
-	android_poll_java_input()
+	android_poll_java_input(); android_poll_ga_input(); poll_gamepad_events()
 
 	if android_app.destroyRequested != 0 && android_win != nil && !android_close_sent {
 		android_close_sent = true
@@ -1046,20 +1366,26 @@ platform_poll_events :: proc() {
 
 platform_wait_for_event :: proc(wait_ms: i32) {
 	if android_app == nil {return}
-	if android_stop_requested {android_drain_stop_pipe(); return}
+	if android_stop_requested {
+		android_drain_stop_pipe()
+		android_poll_java_input(); android_poll_ga_input(); poll_gamepad_events()
+		return
+	}
 
 	out_data: rawptr
 	ident := android_looper_poll(wait_ms, &out_data)
-	if ident < 0 {return}
+	if ident <
+	   0 {android_poll_java_input(); android_poll_ga_input(); poll_gamepad_events(); return}
 	if ident == LOOPER_ID_USER {
 		android_drain_stop_pipe()
+		android_poll_java_input(); android_poll_ga_input(); poll_gamepad_events()
 		return
 	}
 	if out_data != nil {
 		source := (^Android_Poll_Source)(out_data)
 		if source.process != nil {source.process(android_app, source)}
 	}
-	android_poll_java_input()
+	android_poll_java_input(); android_poll_ga_input(); poll_gamepad_events()
 }
 
 platform_stop_check_events :: proc() {
@@ -1099,7 +1425,8 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 	win.src.hidden = .Hide in flags
 	android_win = win
 
-	if android_app.activityState == APP_CMD_RESUME || android_app.activityState == APP_CMD_START {
+	if android_app.activityState == APP_CMD_RESUME ||
+	   android_app.activityState == APP_CMD_START {
 		if !win.internal.in_focus {window_focus_callback(win, true)}
 	} else if android_app.activityState == APP_CMD_PAUSE ||
 	   android_app.activityState == APP_CMD_STOP {
@@ -1139,19 +1466,23 @@ platform_window_hide :: proc(win: ^Window) {
 }
 
 platform_window_move :: proc(win: ^Window, x, y: i32) {
+	_ = x
+	_ = y
 	if win == nil {return}
-	win.x, win.y = x, y
+	win.x, win.y = 0, 0
 }
 
 platform_window_resize :: proc(win: ^Window, w, h: i32) {
+	_ = w
+	_ = h
 	if win == nil {return}
-	win.w, win.h = max(w, 1), max(h, 1)
+	win.w, win.h = android_window_size()
 }
 
 platform_window_set_aspect_ratio :: proc(win: ^Window, w, h: i32) {
 	if win == nil {return}
 	values := [2]i32{w, h}
-	_ = android_java_ui_ints("setAspectRatioUI", "(Landroid/app/NativeActivity;II)V", values[:])
+	_ = android_java_ui_ints("setAspectRatioUI", "II)V", values[:])
 }
 
 platform_window_set_min_size :: proc(win: ^Window, w, h: i32) {
@@ -1175,11 +1506,7 @@ android_apply_size_limits :: proc(win: ^Window) {
 		i32(f32(win.src.max_w) * density),
 		i32(f32(win.src.max_h) * density),
 	}
-	_ = android_java_ui_ints(
-		"setSizeLimitsUI",
-		"(Landroid/app/NativeActivity;IIII)V",
-		values[:],
-	)
+	_ = android_java_ui_ints("setSizeLimitsUI", "IIII)V", values[:])
 }
 
 platform_window_maximize :: proc(win: ^Window) {
@@ -1194,7 +1521,7 @@ platform_window_minimize :: proc(win: ^Window) {
 	win.internal.old_x, win.internal.old_y = win.x, win.y
 	win.internal.old_w, win.internal.old_h = win.w, win.h
 
-	_ = android_java_ui_noarg("minimizeUI", "(Landroid/app/NativeActivity;)V")
+	_ = android_java_ui_noarg("minimizeUI", ")V")
 	window_minimized_callback(win)
 }
 
@@ -1203,6 +1530,9 @@ platform_window_restore :: proc(win: ^Window) {
 	was_restorable := win.src.maximized || win.src.minimized
 	win.src.maximized = false
 	win.src.minimized = false
+	if was_restorable {
+		_ = android_java_ui_noarg("raiseUI", ")V")
+	}
 	if was_restorable {window_restored_callback(win, win.x, win.y, win.w, win.h)}
 }
 
@@ -1212,19 +1542,17 @@ platform_window_focus :: proc(win: ^Window) {
 }
 platform_window_raise :: proc(win: ^Window) {
 	if win == nil {return}
-	_ = android_java_ui_noarg("raiseUI", "(Landroid/app/NativeActivity;)V")
+	_ = android_java_ui_noarg("raiseUI", ")V")
 }
 platform_window_set_fullscreen :: proc(win: ^Window, fullscreen: bool) {
 	if win == nil || android_activity == nil {return}
 	if fullscreen {
-		ANativeActivity_setWindowFlags(
-			android_activity,
+		android_activity_set_window_flags(
 			AWINDOW_FLAG_FULLSCREEN | AWINDOW_FLAG_LAYOUT_NO_LIMITS,
 			AWINDOW_FLAG_FORCE_NOT_FULLSCREEN,
 		)
 	} else {
-		ANativeActivity_setWindowFlags(
-			android_activity,
+		android_activity_set_window_flags(
 			AWINDOW_FLAG_FORCE_NOT_FULLSCREEN,
 			AWINDOW_FLAG_FULLSCREEN | AWINDOW_FLAG_LAYOUT_NO_LIMITS,
 		)
@@ -1239,28 +1567,20 @@ platform_window_set_floating :: proc(win: ^Window, floating: bool) {
 
 platform_window_set_opacity :: proc(win: ^Window, opacity: u8) {
 	if win == nil {return}
-	_ = android_java_ui_float(
-		"setOpacityUI",
-		"(Landroid/app/NativeActivity;F)V",
-		f32(opacity) / 255.0,
-	)
+	_ = android_java_ui_float("setOpacityUI", "F)V", f32(opacity) / 255.0)
 }
 platform_window_set_border :: proc(win: ^Window, border: bool) {}
 platform_window_set_title :: proc(win: ^Window, name: string) {
 	if win == nil {return}
-	_ = android_java_ui_string(
-		"setTitleUI",
-		"(Landroid/app/NativeActivity;Ljava/lang/String;)V",
-		name,
-	)
+	_ = android_java_ui_string("setTitleUI", "Ljava/lang/String;)V", name)
 }
 platform_window_set_dnd :: proc(win: ^Window, allow: bool) {}
 platform_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
 	if win == nil || android_activity == nil {return}
 	if passthrough {
-		ANativeActivity_setWindowFlags(android_activity, AWINDOW_FLAG_NOT_TOUCHABLE, 0)
+		android_activity_set_window_flags(AWINDOW_FLAG_NOT_TOUCHABLE, 0)
 	} else {
-		ANativeActivity_setWindowFlags(android_activity, 0, AWINDOW_FLAG_NOT_TOUCHABLE)
+		android_activity_set_window_flags(0, AWINDOW_FLAG_NOT_TOUCHABLE)
 	}
 }
 
@@ -1295,18 +1615,8 @@ platform_window_set_icon_ex :: proc(
 	if array == nil {return false}
 	android_jni_set_int_array_region(env, array, 0, i32(count), raw_data(pixels))
 
-	args := [4]JNI_Value {
-		{l = android_activity.clazz},
-		{l = array},
-		{i = w},
-		{i = h},
-	}
-	return android_java_call_void(
-		env,
-		"setIconUI",
-		"(Landroid/app/NativeActivity;[III)V",
-		args[:],
-	)
+	args := [4]JNI_Value{{l = android_activity.clazz}, {l = array}, {i = w}, {i = h}}
+	return android_java_call_void(env, "setIconUI", "[III)V", args[:])
 }
 
 platform_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
@@ -1360,11 +1670,7 @@ platform_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
 
 platform_window_flash :: proc(win: ^Window, request: Flash_Request) {
 	if win == nil {return}
-	_ = android_java_ui_bool(
-		"flashUI",
-		"(Landroid/app/NativeActivity;Z)V",
-		request == .Cancel,
-	)
+	_ = android_java_ui_bool("flashUI", "Z)V", request == .Cancel)
 }
 
 platform_window_fetch_size :: proc(win: ^Window) {
@@ -1391,13 +1697,13 @@ platform_get_global_mouse :: proc(x, y: ^i32) -> bool {
 platform_window_capture_mouse :: proc(win: ^Window, state: bool) {
 	if win == nil {return}
 	want := state || win.internal.raw_mouse
-	_ = android_java_ui_bool("capturePointerUI", "(Landroid/app/NativeActivity;Z)V", want)
+	_ = android_java_ui_bool("capturePointerUI", "Z)V", want)
 }
 
 platform_set_raw_mouse_mode :: proc(win: ^Window, state: bool) {
 	if win == nil {return}
 	want := state || win.internal.capture_mouse
-	_ = android_java_ui_bool("capturePointerUI", "(Landroid/app/NativeActivity;Z)V", want)
+	_ = android_java_ui_bool("capturePointerUI", "Z)V", want)
 }
 
 platform_window_is_hidden :: proc(win: ^Window) -> bool {
@@ -1483,39 +1789,365 @@ android_update_mouse_buttons :: proc(win: ^Window, state: i32) {
 }
 
 @(private = "file")
+android_gamepad_slot :: proc "c" (device_id: i32) -> int {
+	for d, i in android_gamepad_devices {if d == device_id {return i}}
+	for d, i in android_gamepad_devices {
+		if d < 0 {
+			android_gamepad_devices[i] = device_id
+			android_gamepads[i] = {
+				connected = true,
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+@(private = "file")
+android_gamepad_button_from_code :: proc "c" (code: i32) -> (Gamepad_Button, bool) {
+	switch code {
+	case AKEYCODE_BUTTON_A:
+		return .A, true
+	case AKEYCODE_BUTTON_B:
+		return .B, true
+	case AKEYCODE_BUTTON_C:
+		return .X, true
+	case AKEYCODE_BUTTON_X:
+		return .X, true
+	case AKEYCODE_BUTTON_Y:
+		return .Y, true
+	case AKEYCODE_BUTTON_Z:
+		return .B, true
+	case AKEYCODE_BUTTON_L1:
+		return .Left_Shoulder, true
+	case AKEYCODE_BUTTON_R1:
+		return .Right_Shoulder, true
+	case AKEYCODE_BUTTON_THUMBL:
+		return .Left_Thumb, true
+	case AKEYCODE_BUTTON_THUMBR:
+		return .Right_Thumb, true
+	case AKEYCODE_BUTTON_START:
+		return .Start, true
+	case AKEYCODE_BUTTON_SELECT:
+		return .Back, true
+	case AKEYCODE_BUTTON_MODE:
+		return .Guide, true
+	}
+	return .A, false
+}
+
+@(private = "file")
+android_update_gamepad_key :: proc(device_id: i32, code: i32, action: i32) -> i32 {
+	button, ok := android_gamepad_button_from_code(code)
+	if !ok {return 0}
+	slot := android_gamepad_slot(device_id)
+	if slot < 0 {return 0}
+	if action == AKEY_EVENT_ACTION_DOWN {
+		android_gamepads[slot].buttons += {button}
+	} else {
+		android_gamepads[slot].buttons -= {button}
+	}
+	return 1
+}
+
+@(private = "file")
+android_update_gamepad_motion :: proc(device_id: i32, axes: [^]f32) -> i32 {
+	slot := android_gamepad_slot(device_id)
+	if slot < 0 {return 0}
+	s := &android_gamepads[slot]
+	axis :: proc(axes: [^]f32, id: i32) -> f32 {
+		if id < 0 || id >= 48 {return 0}
+		return axes[id]
+	}
+	s.left_x = axis(axes, AMOTION_EVENT_AXIS_X)
+	s.left_y = axis(axes, AMOTION_EVENT_AXIS_Y)
+	s.right_x = axis(axes, AMOTION_EVENT_AXIS_RX)
+	s.right_y = axis(axes, AMOTION_EVENT_AXIS_RY)
+	s.left_trigger = axis(axes, AMOTION_EVENT_AXIS_LTRIGGER)
+	s.right_trigger = axis(axes, AMOTION_EVENT_AXIS_RTRIGGER)
+	s.buttons -= {.DPad_Up, .DPad_Down, .DPad_Left, .DPad_Right}
+	if axis(axes, AMOTION_EVENT_AXIS_HAT_X) > 0.5 {s.buttons += {.DPad_Right}}
+	if axis(axes, AMOTION_EVENT_AXIS_HAT_X) < -0.5 {s.buttons += {.DPad_Left}}
+	if axis(axes, AMOTION_EVENT_AXIS_HAT_Y) < -0.5 {s.buttons += {.DPad_Up}}
+	if axis(axes, AMOTION_EVENT_AXIS_HAT_Y) > 0.5 {s.buttons += {.DPad_Down}}
+	return 1
+}
+
+@(private = "file")
+android_release_pointer_state :: proc(win: ^Window) {
+	if win == nil {return}
+	if android_primary_touch >= 0 {
+		touch_callback(
+			win,
+			u32(android_primary_touch),
+			win.internal.last_mouse_x,
+			win.internal.last_mouse_y,
+			0,
+			.Cancel,
+		)
+		android_primary_touch = -1
+	}
+	if android_mouse_button_state != 0 {android_update_mouse_buttons(win, 0)}
+	if win.internal.mouse_inside {
+		mouse_notify_callback(win, win.internal.last_mouse_x, win.internal.last_mouse_y, false)
+	}
+}
+
+@(private = "file")
+Android_Key_Event_Norm :: struct {
+	action, key_code, meta_state: i32,
+	repeat_count:                 i32,
+	scan_code:                    i32,
+	unicode_char:                 i32, // 0 when unknown
+	source, device_id:            i32,
+}
+
+@(private = "file")
+Android_Motion_Pointer_Norm :: struct {
+	id, tool_type: i32,
+	x, y:          f32, // physical pixels
+	pressure:      f32,
+}
+
+@(private = "file")
+Android_Motion_Event_Norm :: struct {
+	action:                      i32, // raw, pointer-index bits included
+	source, meta_state:          i32,
+	device_id:                   i32,
+	button_state, action_button: i32,
+	pointer_count:               int,
+	pointers:                    [8]Android_Motion_Pointer_Norm,
+	axes:                        [48]f32, // pointer-0 axes by AMOTION_EVENT_AXIS_* id
+}
+
+@(private = "file")
+android_norm_from_key_event :: proc(event: ^AInput_Event) -> Android_Key_Event_Norm {
+	return {
+		action = AKeyEvent_getAction(event),
+		key_code = AKeyEvent_getKeyCode(event),
+		meta_state = AKeyEvent_getMetaState(event),
+		repeat_count = AKeyEvent_getRepeatCount(event),
+		scan_code = AKeyEvent_getScanCode(event),
+		source = AInputEvent_getSource(event),
+		device_id = AInputEvent_getDeviceId(event),
+	}
+}
+
+@(private = "file")
+android_norm_from_motion_event :: proc(
+	event: ^AInput_Event,
+	history: int = -1,
+) -> Android_Motion_Event_Norm {
+	n: Android_Motion_Event_Norm
+	n.action = AMotionEvent_getAction(event)
+	n.source = AInputEvent_getSource(event)
+	n.meta_state = AMotionEvent_getMetaState(event)
+	n.device_id = AInputEvent_getDeviceId(event)
+	n.button_state = AMotionEvent_getButtonState(event)
+	n.action_button = AMotionEvent_getActionButton(event)
+	count := min(int(AMotionEvent_getPointerCount(event)), 8)
+	n.pointer_count = count
+	for i in 0 ..< count {
+		ui := uint(i)
+		p := &n.pointers[i]
+		p.id = AMotionEvent_getPointerId(event, ui)
+		p.tool_type = AMotionEvent_getToolType(event, ui)
+		if history >= 0 {
+			hu := uint(history)
+			p.x = AMotionEvent_getHistoricalX(event, ui, hu)
+			p.y = AMotionEvent_getHistoricalY(event, ui, hu)
+			p.pressure = AMotionEvent_getHistoricalPressure(event, ui, hu)
+		} else {
+			p.x = AMotionEvent_getX(event, ui)
+			p.y = AMotionEvent_getY(event, ui)
+			p.pressure = AMotionEvent_getPressure(event, ui)
+		}
+	}
+	for axis_id in ([?]i32 {
+			AMOTION_EVENT_AXIS_X,
+			AMOTION_EVENT_AXIS_Y,
+			AMOTION_EVENT_AXIS_Z,
+			AMOTION_EVENT_AXIS_RX,
+			AMOTION_EVENT_AXIS_RY,
+			AMOTION_EVENT_AXIS_RZ,
+			AMOTION_EVENT_AXIS_HAT_X,
+			AMOTION_EVENT_AXIS_HAT_Y,
+			AMOTION_EVENT_AXIS_LTRIGGER,
+			AMOTION_EVENT_AXIS_RTRIGGER,
+			AMOTION_EVENT_AXIS_HSCROLL,
+			AMOTION_EVENT_AXIS_VSCROLL,
+			2, // AMOTION_EVENT_AXIS_PRESSURE
+		}) {
+		n.axes[axis_id] = AMotionEvent_getAxisValue(event, axis_id, 0)
+	}
+	return n
+}
+
+@(private = "file")
 android_on_input_event :: proc "c" (app: ^Android_App, event: ^AInput_Event) -> i32 {
 	context = android_poll_context
 	if event == nil {return 0}
+	typ := AInputEvent_getType(event)
+	switch typ {
+	case AINPUT_EVENT_TYPE_KEY:
+		if AInputEvent_getSource(event) == AINPUT_SOURCE_GAMEPAD {
+			return android_update_gamepad_key(
+				AInputEvent_getDeviceId(event),
+				AKeyEvent_getKeyCode(event),
+				AKeyEvent_getAction(event),
+			)
+		}
+	case AINPUT_EVENT_TYPE_MOTION:
+		src := AInputEvent_getSource(event)
+		if src == AINPUT_SOURCE_JOYSTICK || src == AINPUT_SOURCE_GAMEPAD {
+			norm := android_norm_from_motion_event(event)
+			return android_update_gamepad_motion(norm.device_id, raw_data(norm.axes[:]))
+		}
+	}
 	win := android_win
 	if win == nil {return 0}
 
-	switch AInputEvent_getType(event) {
+	switch typ {
 	case AINPUT_EVENT_TYPE_KEY:
-		return android_handle_key(win, event)
+		return android_handle_key(win, android_norm_from_key_event(event))
 	case AINPUT_EVENT_TYPE_MOTION:
-		return android_handle_motion(win, event)
+		if AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK ==
+		   AMOTION_EVENT_ACTION_MOVE {
+			hist := int(AMotionEvent_getHistorySize(event))
+			for hi in 0 ..< hist {
+				android_handle_motion(win, android_norm_from_motion_event(event, hi))
+			}
+		}
+		return android_handle_motion(win, android_norm_from_motion_event(event))
 	}
 	return 0
 }
 
+when WIND_GAME_ACTIVITY {
+	@(private = "file")
+	android_norm_from_ga_key :: proc(ke: ^Android_GA_Key_Event) -> Android_Key_Event_Norm {
+		return {
+			action = ke.action,
+			key_code = ke.key_code,
+			meta_state = ke.meta_state,
+			repeat_count = ke.repeat_count,
+			scan_code = ke.scan_code,
+			unicode_char = ke.unicode_char,
+			source = ke.source,
+			device_id = ke.device_id,
+		}
+	}
+
+	@(private = "file")
+	android_norm_from_ga_motion :: proc(
+		me: ^Android_GA_Motion_Event,
+		history: int = -1,
+	) -> Android_Motion_Event_Norm {
+		n: Android_Motion_Event_Norm
+		n.action = me.action
+		n.source = me.source
+		n.meta_state = me.meta_state
+		n.device_id = me.device_id
+		n.button_state = me.button_state
+		n.action_button = me.action_button
+		count := min(int(me.pointer_count), 8)
+		n.pointer_count = count
+		for i in 0 ..< count {
+			p := &n.pointers[i]
+			src := &me.pointers[i]
+			p.id = src.id
+			p.tool_type = src.tool_type
+			if history >= 0 {
+				p.x = GameActivityMotionEvent_getHistoricalAxisValue(
+					me,
+					AMOTION_EVENT_AXIS_X,
+					i32(i),
+					i32(history),
+				)
+				p.y = GameActivityMotionEvent_getHistoricalAxisValue(
+					me,
+					AMOTION_EVENT_AXIS_Y,
+					i32(i),
+					i32(history),
+				)
+				p.pressure = GameActivityMotionEvent_getHistoricalAxisValue(
+					me,
+					2, // AMOTION_EVENT_AXIS_PRESSURE
+					i32(i),
+					i32(history),
+				)
+			} else {
+				p.x = src.axis_values[AMOTION_EVENT_AXIS_X]
+				p.y = src.axis_values[AMOTION_EVENT_AXIS_Y]
+				p.pressure = src.axis_values[2]
+			}
+		}
+		if count > 0 {
+			for axis_id in 0 ..< 48 {n.axes[axis_id] = me.pointers[0].axis_values[axis_id]}
+		}
+		return n
+	}
+
+	@(private = "file")
+	android_process_ga_input :: proc() {
+		if android_app == nil {return}
+		buffer := android_app_swap_input_buffers(android_app)
+		if buffer == nil {return}
+		win := android_win
+		for ki in 0 ..< int(buffer.key_events_count) {
+			ke := &buffer.key_events[ki]
+			if ke.source == AINPUT_SOURCE_GAMEPAD {
+				android_update_gamepad_key(ke.device_id, ke.key_code, ke.action)
+			} else if win != nil {
+				android_handle_key(win, android_norm_from_ga_key(ke))
+			}
+		}
+		for mi in 0 ..< int(buffer.motion_events_count) {
+			me := &buffer.motion_events[mi]
+			if me.source == AINPUT_SOURCE_JOYSTICK || me.source == AINPUT_SOURCE_GAMEPAD {
+				norm := android_norm_from_ga_motion(me)
+				android_update_gamepad_motion(norm.device_id, raw_data(norm.axes[:]))
+			} else if win != nil {
+				if me.action & AMOTION_EVENT_ACTION_MASK == AMOTION_EVENT_ACTION_MOVE {
+					for hi in 0 ..< int(me.history_size) {
+						android_handle_motion(win, android_norm_from_ga_motion(me, hi))
+					}
+				}
+				android_handle_motion(win, android_norm_from_ga_motion(me))
+			}
+		}
+		android_app_clear_motion_events(buffer)
+		android_app_clear_key_events(buffer)
+	}
+
+	@(private = "file")
+	android_poll_ga_input :: proc() {android_process_ga_input()}
+} else {
+	@(private = "file")
+	android_poll_ga_input :: proc() {}
+}
+
 @(private = "file")
-android_handle_key :: proc(win: ^Window, event: ^AInput_Event) -> i32 {
+android_handle_key :: proc(win: ^Window, event: Android_Key_Event_Norm) -> i32 {
 	if android_ime_active {return 0}
-	action := AKeyEvent_getAction(event)
-	code := AKeyEvent_getKeyCode(event)
-	meta := AKeyEvent_getMetaState(event)
+	action := event.action
+	code := event.key_code
+	meta := event.meta_state
+	if action == AKEY_EVENT_ACTION_MULTIPLE {
+		if code > 0 {key_char_callback(win, u32(code))}
+		return 1
+	}
 	key := android_key_from_code(code)
 	if key == .None {return 0}
 
-	if action == AKEY_EVENT_ACTION_MULTIPLE {return 0}
-
 	win.internal.mod = android_modifiers(meta)
 	pressed := action == AKEY_EVENT_ACTION_DOWN
-	repeat := AKeyEvent_getRepeatCount(event) > 0
+	repeat := event.repeat_count > 0
 	key_callback(win, key, win.internal.mod, repeat, pressed)
 
 	if pressed {
-		c := android_unicode_key_char(code, meta)
+		c: u32 = event.unicode_char > 0 ? u32(event.unicode_char) : 0
+		if c == 0 {c = android_unicode_key_char(code, meta)}
 		if c == 0 {
 			caps := .CapsLock in win.internal.mod
 			c = android_key_char(code, .Shift in win.internal.mod, caps)
@@ -1528,14 +2160,16 @@ android_handle_key :: proc(win: ^Window, event: ^AInput_Event) -> i32 {
 }
 
 @(private = "file")
-android_handle_motion :: proc(win: ^Window, event: ^AInput_Event) -> i32 {
-	raw := AMotionEvent_getAction(event)
-	action := raw & AMOTION_EVENT_ACTION_MASK
-	index := (raw >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT) & 0xff
-	source := AInputEvent_getSource(event)
-	if win != nil {win.internal.mod = android_modifiers(AMotionEvent_getMetaState(event))}
+android_handle_motion :: proc(win: ^Window, event: Android_Motion_Event_Norm) -> i32 {
+	action := event.action & AMOTION_EVENT_ACTION_MASK
+	index := (event.action >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT) & 0xff
+	source := event.source
+	if win != nil {win.internal.mod = android_modifiers(event.meta_state)}
 
 	if source == AINPUT_SOURCE_TOUCHSCREEN {
+		return android_handle_touch(win, event, action, index)
+	}
+	if source == AINPUT_SOURCE_STYLUS {
 		return android_handle_touch(win, event, action, index)
 	}
 	if source & AINPUT_SOURCE_CLASS_MASK == AINPUT_SOURCE_CLASS_POINTER {
@@ -1545,9 +2179,15 @@ android_handle_motion :: proc(win: ^Window, event: ^AInput_Event) -> i32 {
 }
 
 @(private = "file")
-android_handle_mouse :: proc(win: ^Window, event: ^AInput_Event, action: i32) -> i32 {
-	x := android_px_to_logical(AMotionEvent_getX(event, 0))
-	y := android_px_to_logical(AMotionEvent_getY(event, 0))
+android_handle_mouse :: proc(
+	win: ^Window,
+	event: Android_Motion_Event_Norm,
+	action: i32,
+) -> i32 {
+	ev := event
+	if ev.pointer_count <= 0 {return 0}
+	x := android_px_to_logical(ev.pointers[0].x)
+	y := android_px_to_logical(ev.pointers[0].y)
 	android_update_mouse_pos(win, x, y)
 
 	handled := true
@@ -1559,20 +2199,31 @@ android_handle_mouse :: proc(win: ^Window, event: ^AInput_Event, action: i32) ->
 	case AMOTION_EVENT_ACTION_HOVER_MOVE:
 		if !win.internal.mouse_inside {mouse_notify_callback(win, x, y, true)}
 		mouse_motion_callback(win, x, y)
-	case AMOTION_EVENT_ACTION_DOWN, AMOTION_EVENT_ACTION_UP, AMOTION_EVENT_ACTION_MOVE, AMOTION_EVENT_ACTION_BUTTON_PRESS, AMOTION_EVENT_ACTION_BUTTON_RELEASE:
+	case AMOTION_EVENT_ACTION_DOWN,
+	     AMOTION_EVENT_ACTION_UP,
+	     AMOTION_EVENT_ACTION_MOVE,
+	     AMOTION_EVENT_ACTION_BUTTON_PRESS,
+	     AMOTION_EVENT_ACTION_BUTTON_RELEASE:
+		if !win.internal.mouse_inside {mouse_notify_callback(win, x, y, true)}
 		mouse_motion_callback(win, x, y)
 	case AMOTION_EVENT_ACTION_SCROLL:
 		mouse_scroll_callback(
 			win,
-			AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, 0),
-			AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, 0),
+			ev.axes[AMOTION_EVENT_AXIS_HSCROLL],
+			ev.axes[AMOTION_EVENT_AXIS_VSCROLL],
 		)
 	case:
 		handled = false
 	}
 
-	android_update_mouse_buttons(win, AMotionEvent_getButtonState(event))
+	android_update_mouse_buttons(win, ev.button_state)
 	return handled ? 1 : 0
+}
+
+@(private = "file")
+android_pointer_pressure :: proc(p: ^Android_Motion_Pointer_Norm) -> f32 {
+	if p.tool_type == AMOTION_EVENT_TOOL_TYPE_ERASER {return 0}
+	return p.pressure
 }
 
 @(private = "file")
@@ -1584,92 +2235,102 @@ android_touch_emit :: proc(
 	act: Touch_Action,
 ) {
 	touch_callback(win, id, x, y, pressure, act)
-	android_update_mouse_pos(win, x, y)
 
 	if act == .Down && android_primary_touch < 0 {
 		android_primary_touch = i32(id)
+		android_update_mouse_pos(win, x, y)
 		mouse_notify_callback(win, x, y, true)
 		mouse_motion_callback(win, x, y)
 		mouse_button_callback(win, .Left, true)
-	} else if i32(id) == android_primary_touch {
-		mouse_motion_callback(win, x, y)
-		if act == .Up || act == .Cancel {
-			mouse_button_callback(win, .Left, false)
-			mouse_notify_callback(win, x, y, false)
-			android_primary_touch = -1
-		}
+		return
+	}
+	if i32(id) != android_primary_touch {return}
+	android_update_mouse_pos(win, x, y)
+	mouse_motion_callback(win, x, y)
+	if act == .Up || act == .Cancel {
+		mouse_button_callback(win, .Left, false)
+		mouse_notify_callback(win, x, y, false)
+		android_primary_touch = -1
 	}
 }
 
 @(private = "file")
 android_handle_touch :: proc(
 	win: ^Window,
-	event: ^AInput_Event,
+	event: Android_Motion_Event_Norm,
 	action: i32,
 	index: i32,
 ) -> i32 {
-	count := AMotionEvent_getPointerCount(event)
+	ev := event
+	count := ev.pointer_count
 
 	switch action {
+	case AMOTION_EVENT_ACTION_HOVER_ENTER,
+	     AMOTION_EVENT_ACTION_HOVER_MOVE,
+	     AMOTION_EVENT_ACTION_HOVER_EXIT:
+		if count <= 0 {return 1}
+		x := android_px_to_logical(ev.pointers[0].x)
+		y := android_px_to_logical(ev.pointers[0].y)
+		android_update_mouse_pos(win, x, y)
+		switch action {
+		case AMOTION_EVENT_ACTION_HOVER_ENTER:
+			mouse_notify_callback(win, x, y, true)
+		case AMOTION_EVENT_ACTION_HOVER_EXIT:
+			mouse_notify_callback(win, x, y, false)
+		case:
+			if !win.internal.mouse_inside {mouse_notify_callback(win, x, y, true)}
+			mouse_motion_callback(win, x, y)
+		}
 	case AMOTION_EVENT_ACTION_DOWN, AMOTION_EVENT_ACTION_POINTER_DOWN:
 		for i in 0 ..< count {
 			if i32(i) != index {continue}
-			id := AMotionEvent_getPointerId(event, i)
-			x := android_px_to_logical(AMotionEvent_getX(event, i))
-			y := android_px_to_logical(AMotionEvent_getY(event, i))
-			p := AMotionEvent_getPressure(event, i)
-			android_touch_emit(win, u32(id), x, y, p, .Down)
+			p := &ev.pointers[i]
+			android_touch_emit(
+				win,
+				u32(p.id),
+				android_px_to_logical(p.x),
+				android_px_to_logical(p.y),
+				android_pointer_pressure(p),
+				.Down,
+			)
 		}
 	case AMOTION_EVENT_ACTION_MOVE:
-		history := AMotionEvent_getHistorySize(event)
-		for hi in 0 ..< history {
-			for i in 0 ..< count {
-				id := AMotionEvent_getPointerId(event, i)
-				x := android_px_to_logical(AMotionEvent_getHistoricalX(event, i, hi))
-				y := android_px_to_logical(AMotionEvent_getHistoricalY(event, i, hi))
-				p := AMotionEvent_getHistoricalPressure(event, i, hi)
-				android_touch_emit(win, u32(id), x, y, p, .Move)
-			}
-		}
 		for i in 0 ..< count {
-			id := AMotionEvent_getPointerId(event, i)
-			x := android_px_to_logical(AMotionEvent_getX(event, i))
-			y := android_px_to_logical(AMotionEvent_getY(event, i))
-			p := AMotionEvent_getPressure(event, i)
-			android_touch_emit(win, u32(id), x, y, p, .Move)
+			p := &ev.pointers[i]
+			android_touch_emit(
+				win,
+				u32(p.id),
+				android_px_to_logical(p.x),
+				android_px_to_logical(p.y),
+				android_pointer_pressure(p),
+				.Move,
+			)
 		}
 	case AMOTION_EVENT_ACTION_UP, AMOTION_EVENT_ACTION_POINTER_UP:
 		for i in 0 ..< count {
 			if i32(i) != index {continue}
-			id := AMotionEvent_getPointerId(event, i)
-			x := android_px_to_logical(AMotionEvent_getX(event, i))
-			y := android_px_to_logical(AMotionEvent_getY(event, i))
-			p := AMotionEvent_getPressure(event, i)
-			android_touch_emit(win, u32(id), x, y, p, .Up)
-		}
-		if action == AMOTION_EVENT_ACTION_UP && android_primary_touch >= 0 {
-			x, y := win.internal.last_mouse_x, win.internal.last_mouse_y
-			mouse_button_callback(win, .Left, false)
-			mouse_notify_callback(win, x, y, false)
-			android_primary_touch = -1
-		}
-	case AMOTION_EVENT_ACTION_CANCEL, AMOTION_EVENT_ACTION_OUTSIDE:
-		for i in 0 ..< count {
-			id := AMotionEvent_getPointerId(event, i)
-			x := android_px_to_logical(AMotionEvent_getX(event, i))
-			y := android_px_to_logical(AMotionEvent_getY(event, i))
-			p := AMotionEvent_getPressure(event, i)
-			android_touch_emit(win, u32(id), x, y, p, .Cancel)
-		}
-		if android_primary_touch >= 0 {
-			mouse_button_callback(win, .Left, false)
-			mouse_notify_callback(
+			p := &ev.pointers[i]
+			android_touch_emit(
 				win,
-				win.internal.last_mouse_x,
-				win.internal.last_mouse_y,
-				false,
+				u32(p.id),
+				android_px_to_logical(p.x),
+				android_px_to_logical(p.y),
+				android_pointer_pressure(p),
+				.Up,
 			)
-			android_primary_touch = -1
+		}
+	case AMOTION_EVENT_ACTION_OUTSIDE:
+	case AMOTION_EVENT_ACTION_CANCEL:
+		for i in 0 ..< count {
+			p := &ev.pointers[i]
+			android_touch_emit(
+				win,
+				u32(p.id),
+				android_px_to_logical(p.x),
+				android_px_to_logical(p.y),
+				android_pointer_pressure(p),
+				.Cancel,
+			)
 		}
 	}
 	return 1
@@ -1691,6 +2352,39 @@ android_ime_emit_text :: proc(text: string) {
 }
 
 @(private = "file")
+android_ensure_java_methods :: proc(env: ^JNI_Env, cls: JNI_Object) {
+	if android_java_methods_tried {return}
+	android_java_methods_tried = true
+	lookup :: proc(env: ^JNI_Env, cls: JNI_Object, name, sig: cstring) -> JNI_Method {
+		m := android_jni_get_static_method(env, cls, name, sig)
+		if android_jni_exception_check(env) {return nil}
+		return m
+	}
+	android_java_methods.poll_text = lookup(env, cls, "pollText", "()Ljava/lang/String;")
+	android_java_methods.poll_key = lookup(env, cls, "pollKey", "()J")
+	android_java_methods.poll_drag = lookup(env, cls, "pollDrag", "()J")
+	android_java_methods.poll_drop = lookup(env, cls, "pollDrop", "()Ljava/lang/String;")
+	android_java_methods.poll_pointer = lookup(env, cls, "pollPointer", "()Ljava/lang/String;")
+	android_java_methods.poll_ime_visible = lookup(env, cls, "pollImeVisible", "()I")
+	android_java_methods.poll_display_changed = lookup(env, cls, "pollDisplayChanged", "()I")
+	android_java_methods.poll_insets = lookup(env, cls, "pollInsets", "()J")
+	android_java_methods.unicode_char = lookup(env, cls, "unicodeChar", "(II)I")
+	sig_buf: [192]u8
+	android_java_methods.read_image_clipboard = lookup(
+		env,
+		cls,
+		"readImageClipboardUI",
+		android_activity_sig_into(sig_buf[:], ")[B"),
+	)
+	android_java_methods.display_id = lookup(
+		env,
+		cls,
+		"displayIdUI",
+		android_activity_sig_into(sig_buf[:], ")I"),
+	)
+}
+
+@(private = "file")
 android_poll_java_input :: proc() {
 	if android_activity == nil {return}
 	env, attached := android_jni_env()
@@ -1701,12 +2395,26 @@ android_poll_java_input :: proc() {
 
 	cls := android_jni_get_object_class(env, android_activity.clazz)
 	if cls == nil {return}
+	android_ensure_java_methods(env, cls)
+	m := &android_java_methods
 	win := android_win
 
-	poll_text := android_jni_get_static_method(env, cls, "pollText", "()Ljava/lang/String;")
-	if poll_text != nil {
-		for {
-			text_obj := android_jni_call_static_object_0(env, cls, poll_text)
+	if m.poll_ime_visible != nil {
+		android_ime_active = android_jni_call_static_int_0(env, cls, m.poll_ime_visible) != 0
+		_ = android_jni_exception_check(env)
+	}
+	if m.poll_display_changed != nil {
+		if android_jni_call_static_int_0(env, cls, m.poll_display_changed) != 0 {
+			android_poll_monitors_impl()
+		}
+		_ = android_jni_exception_check(env)
+	}
+	if android_win != win {win = android_win}
+
+	if m.poll_text != nil {
+		for drained in 0 ..< 256 {
+			_ = drained
+			text_obj := android_jni_call_static_object_0(env, cls, m.poll_text)
 			if text_obj == nil {break}
 			bytes, ok := android_jni_utf8(env, text_obj)
 			android_jni_delete_local_ref(env, text_obj)
@@ -1716,22 +2424,30 @@ android_poll_java_input :: proc() {
 		}
 	}
 
-	poll_key := android_jni_get_static_method(env, cls, "pollKey", "()J")
-	if poll_key != nil {
-		for {
-			packed := android_jni_call_static_long_0(env, cls, poll_key)
+	if m.poll_key != nil {
+		for drained in 0 ..< 256 {
+			_ = drained
+			packed := android_jni_call_static_long_0(env, cls, m.poll_key)
 			if packed < 0 {break}
 			if win == nil {continue}
-			code := i32(u64(packed) >> 32)
-			action := i32(u64(packed) & 0xffff_ffff)
+			v := u64(packed)
+			code := i32(v & 0xffff)
+			pressed := ((v >> 16) & 1) == 0
+			repeat := ((v >> 17) & 1) != 0
+			meta := i32((v >> 18) & 0xfffff)
+			unicode := u32((v >> 38) & 0x1f_ffff)
+			win.internal.mod = android_modifiers(meta)
 			key := android_key_from_code(code)
 			if key == .None {continue}
-			pressed := action == AKEY_EVENT_ACTION_DOWN
-			key_callback(win, key, win.internal.mod, false, pressed)
+			key_callback(win, key, win.internal.mod, repeat, pressed)
 			if pressed {
-				caps := .CapsLock in win.internal.mod
-				if c := android_key_char(code, .Shift in win.internal.mod, caps); c != 0 {
-					key_char_callback(win, c)
+				if unicode != 0 {
+					key_char_callback(win, unicode)
+				} else {
+					caps := .CapsLock in win.internal.mod
+					if c := android_key_char(code, .Shift in win.internal.mod, caps); c != 0 {
+						key_char_callback(win, c)
+					}
 				}
 			}
 		}
@@ -1743,15 +2459,18 @@ android_poll_java_input :: proc() {
 
 @(private = "file")
 android_poll_java_dnd :: proc(env: ^JNI_Env, cls: JNI_Object, win: ^Window) {
-	poll_drag := android_jni_get_static_method(env, cls, "pollDrag", "()J")
+	poll_drag := android_java_methods.poll_drag
 	if poll_drag != nil {
-		for {
+		for drained in 0 ..< 256 {
+			_ = drained
 			packed := android_jni_call_static_long_0(env, cls, poll_drag)
 			if packed < 0 {break}
 			v := u64(packed)
-			action := i32(v >> 40)
-			x := i32((v >> 24) & 0xffff)
-			y := i32((v >> 8) & 0xffff)
+			action := i32(v >> 56)
+			x := i32((v >> 32) & 0xff_ffff)
+			if x & 0x80_0000 != 0 {x -= 0x100_0000}
+			y := i32((v >> 8) & 0xff_ffff)
+			if y & 0x80_0000 != 0 {y -= 0x100_0000}
 			typ := Transfer_Type(v & 0xff)
 			if typ > .Unknown {typ = .Unknown}
 			if win == nil {continue}
@@ -1774,9 +2493,10 @@ android_poll_java_dnd :: proc(env: ^JNI_Env, cls: JNI_Object, win: ^Window) {
 		}
 	}
 
-	poll_drop := android_jni_get_static_method(env, cls, "pollDrop", "()Ljava/lang/String;")
+	poll_drop := android_java_methods.poll_drop
 	if poll_drop != nil {
-		for {
+		for drained in 0 ..< 64 {
+			_ = drained
 			obj := android_jni_call_static_object_0(env, cls, poll_drop)
 			if obj == nil {break}
 			bytes, ok := android_jni_utf8(env, obj)
@@ -1819,9 +2539,10 @@ android_handle_pointer_string :: proc(win: ^Window, s: string) {
 
 @(private = "file")
 android_poll_java_pointer :: proc(env: ^JNI_Env, cls: JNI_Object, win: ^Window) {
-	poll := android_jni_get_static_method(env, cls, "pollPointer", "()Ljava/lang/String;")
+	poll := android_java_methods.poll_pointer
 	if poll == nil {return}
-	for {
+	for drained in 0 ..< 256 {
+		_ = drained
 		obj := android_jni_call_static_object_0(env, cls, poll)
 		if obj == nil {break}
 		bytes, ok := android_jni_utf8(env, obj)
@@ -1851,65 +2572,103 @@ platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 		return nil
 	}
 
-	major := clamp(h.major, 2, 3)
-	renderable: i32 = major >= 3 ? egl.OPENGL_ES3_BIT : egl.OPENGL_ES2_BIT
-	config_attribs := [21]i32 {
-		egl.SURFACE_TYPE,
-		egl.WINDOW_BIT,
-		egl.RENDERABLE_TYPE,
-		renderable,
-		egl.RED_SIZE,
-		h.red,
-		egl.GREEN_SIZE,
-		h.green,
-		egl.BLUE_SIZE,
-		h.blue,
-		egl.ALPHA_SIZE,
-		h.alpha,
-		egl.DEPTH_SIZE,
-		h.depth,
-		egl.STENCIL_SIZE,
-		h.stencil,
-		egl.SAMPLE_BUFFERS,
-		h.samples > 0 ? 1 : 0,
-		egl.SAMPLES,
-		h.samples,
-		egl.NONE,
-	}
-	config: egl.Config
-	num: i32
-	if !egl.ChooseConfig(d, &config_attribs[0], &config, 1, &num) || num == 0 {
-		debug_report(.Error, .EGL, "android: eglChooseConfig found no config")
-		return nil
-	}
-
-	ctx_attribs := [3]i32 {
-		egl.CONTEXT_CLIENT_VERSION,
-		major,
-		egl.NONE,
-	}
+	requested := clamp(h.major, 2, 3)
 	share := h.share != nil ? h.share.egl_context : egl.Context(nil)
-	ctx := egl.CreateContext(d, config, share, &ctx_attribs[0])
-	if ctx == nil {
-		debug_report(.Error, .EGL, "android: eglCreateContext failed")
-		return nil
+	for attempt_index in 0 ..< 3 {
+		attempt := requested
+		if attempt_index == 1 {attempt = 3} else if attempt_index == 2 {attempt = 2}
+		if attempt_index == 1 && requested == 3 {continue}
+		if attempt_index == 2 && requested == 2 {continue}
+		major := attempt
+		renderable: i32 = major >= 3 ? egl.OPENGL_ES3_BIT : egl.OPENGL_ES2_BIT
+		config_attribs := [21]i32 {
+			egl.SURFACE_TYPE,
+			egl.WINDOW_BIT,
+			egl.RENDERABLE_TYPE,
+			renderable,
+			egl.RED_SIZE,
+			h.red,
+			egl.GREEN_SIZE,
+			h.green,
+			egl.BLUE_SIZE,
+			h.blue,
+			egl.ALPHA_SIZE,
+			h.alpha,
+			egl.DEPTH_SIZE,
+			h.depth,
+			egl.STENCIL_SIZE,
+			h.stencil,
+			egl.SAMPLE_BUFFERS,
+			h.samples > 0 ? 1 : 0,
+			egl.SAMPLES,
+			h.samples,
+			egl.NONE,
+		}
+		configs: [16]egl.Config
+		num: i32
+		if !egl.ChooseConfig(d, &config_attribs[0], &configs[0], 16, &num) ||
+		   num == 0 {continue}
+
+		config := configs[0]
+		best_score := max(i32)
+		for ci in 0 ..< int(num) {
+			cand := configs[ci]
+			score: i32 = 0
+			query := proc(disp: egl.Display, cfg: egl.Config, attr: i32) -> i32 {
+				v: i32
+				if egl.GetConfigAttrib(disp, cfg, attr, &v) {return v}
+				return 0
+			}
+			score += abs(query(d, cand, egl.RED_SIZE) - h.red)
+			score += abs(query(d, cand, egl.GREEN_SIZE) - h.green)
+			score += abs(query(d, cand, egl.BLUE_SIZE) - h.blue)
+			score += abs(query(d, cand, egl.ALPHA_SIZE) - h.alpha)
+			score += abs(query(d, cand, egl.DEPTH_SIZE) - h.depth) / 4
+			score += abs(query(d, cand, egl.STENCIL_SIZE) - h.stencil) / 4
+			score += abs(query(d, cand, egl.SAMPLES) - h.samples)
+			if score < best_score {best_score = score; config = cand}
+		}
+
+		minor := attempt == requested ? max(h.minor, 0) : 0
+		ctx_attribs := [5]i32 {
+			egl.CONTEXT_CLIENT_VERSION,
+			major,
+			egl.CONTEXT_MINOR_VERSION,
+			minor,
+			egl.NONE,
+		}
+		ctx := egl.CreateContext(d, config, share, &ctx_attribs[0])
+		if ctx == nil {continue}
+
+		visual_id: i32
+		egl.GetConfigAttrib(d, config, egl.NATIVE_VISUAL_ID, &visual_id)
+
+		out := new(GL_Context)
+		out.kind = .EGL
+		out.ctx = rawptr(ctx)
+		out.egl_display = d
+		out.egl_config = config
+		out.egl_context = ctx
+		out.major = major
+		out.minor = minor
+		out.visual_id = visual_id
+		return out
 	}
 
-	out := new(GL_Context)
-	out.kind = .EGL
-	out.ctx = rawptr(ctx)
-	out.egl_display = d
-	out.egl_config = config
-	out.egl_context = ctx
-	out.major = major
-	out.minor = h.minor
-	return out
+	debug_report(
+		.Error,
+		.EGL,
+		"android: eglChooseConfig/eglCreateContext found no usable config",
+	)
+	return nil
 }
 
 platform_delete_context_opengl :: proc(ctx: ^GL_Context) {
 	if ctx == nil {return}
 	if ctx.egl_display != nil {
-		egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
+		if ctx.egl_context != nil && egl.GetCurrentContext() == ctx.egl_context {
+			egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
+		}
 		if ctx.egl_surface != nil {egl.DestroySurface(ctx.egl_display, ctx.egl_surface)}
 		if ctx.egl_context != nil {egl.DestroyContext(ctx.egl_display, ctx.egl_context)}
 	}
@@ -1917,10 +2676,32 @@ platform_delete_context_opengl :: proc(ctx: ^GL_Context) {
 }
 
 @(private = "file")
+android_egl_handle_lost :: proc(win: ^Window, ctx: ^GL_Context, err: i32) {
+	if ctx == nil {return}
+	if ctx.egl_context != nil && egl.GetCurrentContext() == ctx.egl_context {
+		egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
+	}
+	if ctx.egl_surface != nil {
+		egl.DestroySurface(ctx.egl_display, ctx.egl_surface)
+		ctx.egl_surface = nil
+	}
+	if err == egl.CONTEXT_LOST {
+		if ctx.egl_context != nil {egl.DestroyContext(ctx.egl_display, ctx.egl_context)}
+		ctx.egl_context = nil
+		ctx.ctx = nil
+		if win != nil {window_refresh_callback(win, 0, 0, win.w, win.h)}
+	}
+}
+
+@(private = "file")
 android_egl_ensure_surface :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
 	if win == nil || ctx == nil {return false}
+	if ctx.egl_context == nil {return false} 	// lost; needs a fresh context
 	if ctx.egl_surface != nil {return true}
 	if win.src.window == nil {return false}
+	if ctx.visual_id != 0 {
+		ANativeWindow_setBuffersGeometry(win.src.window, 0, 0, ctx.visual_id)
+	}
 	ctx.egl_surface = egl.CreateWindowSurface(
 		ctx.egl_display,
 		ctx.egl_config,
@@ -1939,17 +2720,15 @@ android_egl_ensure_surface :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
 }
 
 @(private = "file")
-android_egl_make_current :: proc(ctx: ^GL_Context) -> bool {
-	if ctx == nil || ctx.egl_surface == nil {return false}
+android_egl_make_current :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
+	if ctx == nil || ctx.egl_context == nil || ctx.egl_surface == nil {return false}
 	if egl.MakeCurrent(ctx.egl_display, ctx.egl_surface, ctx.egl_surface, ctx.egl_context) {
 		return true
 	}
 	err := egl.GetError()
 	debug_report(.Error, .EGL, fmt.tprintf("android: eglMakeCurrent failed (0x%x)", err))
 	if err == egl.CONTEXT_LOST || err == egl.BAD_SURFACE {
-		egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
-		egl.DestroySurface(ctx.egl_display, ctx.egl_surface)
-		ctx.egl_surface = nil
+		android_egl_handle_lost(win, ctx, err)
 	}
 	return false
 }
@@ -1957,14 +2736,16 @@ android_egl_make_current :: proc(ctx: ^GL_Context) -> bool {
 platform_window_set_context_opengl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
 	if win == nil {return false}
 	if ctx == nil {
-		if win.src.gl_context != nil {
+		if win.src.gl_context != nil &&
+		   win.src.gl_context.egl_context != nil &&
+		   egl.GetCurrentContext() == win.src.gl_context.egl_context {
 			egl.MakeCurrent(win.src.gl_context.egl_display, nil, nil, nil)
 		}
 		win.src.gl_context = nil
 		return true
 	}
 	if !android_egl_ensure_surface(win, ctx) {return false}
-	if !android_egl_make_current(ctx) {return false}
+	if !android_egl_make_current(win, ctx) {return false}
 	win.src.gl_context = ctx
 	return true
 }
@@ -1979,7 +2760,7 @@ platform_window_make_current_context_opengl :: proc(win: ^Window) {
 	ctx := win.src.gl_context
 	if ctx == nil {return}
 	if !android_egl_ensure_surface(win, ctx) {return}
-	_ = android_egl_make_current(ctx)
+	_ = android_egl_make_current(win, ctx)
 }
 
 platform_window_swap_buffers_opengl :: proc(win: ^Window) {
@@ -1990,9 +2771,7 @@ platform_window_swap_buffers_opengl :: proc(win: ^Window) {
 	err := egl.GetError()
 	debug_report(.Error, .EGL, fmt.tprintf("android: eglSwapBuffers failed (0x%x)", err))
 	if err == egl.CONTEXT_LOST || err == egl.BAD_SURFACE {
-		egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
-		egl.DestroySurface(ctx.egl_display, ctx.egl_surface)
-		ctx.egl_surface = nil
+		android_egl_handle_lost(win, ctx, err)
 	}
 }
 
@@ -2022,14 +2801,47 @@ platform_get_proc_address_opengl :: proc(name: cstring) -> rawptr {
 	return p
 }
 
+@(private = "file")
+android_ext_list_contains :: proc(list: string, ext: string) -> bool {
+	if len(ext) == 0 {return false}
+	is_space :: proc(c: u8) -> bool {return c == ' ' || c == '\t' || c == '\n' || c == '\r'}
+	offset := 0
+	for offset + len(ext) <= len(list) {
+		idx := strings.index(list[offset:], ext)
+		if idx < 0 {return false}
+		start := offset + idx
+		end := start + len(ext)
+		before_ok := start == 0 || is_space(list[start - 1])
+		after_ok := end == len(list) || is_space(list[end])
+		if before_ok && after_ok {return true}
+		offset = start + 1
+	}
+	return false
+}
+
 platform_extension_supported_opengl :: proc(ext: string) -> bool {
+	if egl.GetCurrentContext() == nil {return false}
 	get_string := (proc "c" (name: u32) -> cstring)(
 		platform_get_proc_address_opengl("glGetString"),
 	)
 	if get_string == nil {return false}
+	if num_name := get_string(0x821D); num_name != nil { 	// GL_NUM_EXTENSIONS
+		get_stringi := (proc "c" (name: u32, index: u32) -> cstring)(
+			platform_get_proc_address_opengl("glGetStringi"),
+		)
+		if get_stringi != nil {
+			count := ([^]i32)(rawptr(num_name))[0]
+			if count > 0 && count < 10000 {
+				for i in 0 ..< count {
+					s := get_stringi(0x1F03, u32(i)) // GL_EXTENSIONS
+					if s != nil && string(s) == ext {return true}
+				}
+			}
+		}
+	}
 	exts := get_string(0x1F03) // GL_EXTENSIONS
 	if exts == nil {return false}
-	return strings.contains(string(exts), ext)
+	return android_ext_list_contains(string(exts), ext)
 }
 
 platform_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
@@ -2084,7 +2896,7 @@ platform_extension_supported_egl :: proc(ext: string) -> bool {
 	if d == nil {return false}
 	exts := egl.QueryString(d, egl.EXTENSIONS)
 	if exts == nil {return false}
-	return strings.contains(string(exts), ext)
+	return android_ext_list_contains(string(exts), ext)
 }
 
 platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
@@ -2187,12 +2999,17 @@ window_create_surface_vulkan :: proc(
 	proc_ptr := instance_proc_address_vulkan(instance, "vkCreateAndroidSurfaceKHR")
 	if proc_ptr == nil {return {}, Vulkan_Result(-1)}
 	create := (PFN_vkCreateAndroidSurfaceKHR)(proc_ptr)
+	ANativeWindow_acquire(win.src.window)
 	ci := Android_Surface_Create_Info {
 		s_type = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
 		window = win.src.window,
 	}
 	result = Vulkan_Result(create(instance, &ci, nil, &surface))
-	if result == VULKAN_SUCCESS {android_vulkan_surface = surface}
+	if result == VULKAN_SUCCESS {
+		android_vulkan_surface = surface
+	} else {
+		ANativeWindow_release(win.src.window)
+	}
 	return
 }
 
@@ -2201,7 +3018,7 @@ physical_device_presentation_support_vulkan :: proc(
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
 ) -> bool {
-	if android_vulkan_surface == 0 {return true} // no surface yet; cannot query
+	if android_vulkan_surface == 0 {return false} 	// no live surface to query against
 	proc_ptr := instance_proc_address_vulkan(instance, "vkGetPhysicalDeviceSurfaceSupportKHR")
 	if proc_ptr == nil {return false}
 	query := (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)(proc_ptr)
@@ -2245,7 +3062,9 @@ android_jni_find_class :: proc(env: ^JNI_Env, name: cstring) -> JNI_Object {
 
 @(private = "file")
 android_jni_get_object_class :: proc(env: ^JNI_Env, obj: JNI_Object) -> JNI_Object {
-	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object) -> JNI_Object)(env.functions[JNI_GetObjectClass])
+	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object) -> JNI_Object)(
+		env.functions[JNI_GetObjectClass],
+	)
 	return f(env, obj)
 }
 
@@ -2256,11 +3075,13 @@ android_jni_get_method :: proc(
 	name, sig: cstring,
 ) -> JNI_Method {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		name: cstring,
-		sig: cstring,
-	) -> JNI_Method)(env.functions[JNI_GetMethodID])
+			env: ^JNI_Env,
+			obj: JNI_Object,
+			name: cstring,
+			sig: cstring,
+		) -> JNI_Method)(
+		env.functions[JNI_GetMethodID],
+	)
 	return f(env, obj, name, sig)
 }
 
@@ -2271,20 +3092,14 @@ android_jni_get_static_method :: proc(
 	name, sig: cstring,
 ) -> JNI_Method {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		name: cstring,
-		sig: cstring,
-	) -> JNI_Method)(env.functions[JNI_GetStaticMethodID])
-	return f(env, cls, name, sig)
-}
-
-@(private = "file")
-android_jni_new_global_ref :: proc(env: ^JNI_Env, obj: JNI_Object) -> JNI_Object {
-	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object) -> JNI_Object)(
-		env.functions[JNI_NewGlobalRef],
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			name: cstring,
+			sig: cstring,
+		) -> JNI_Method)(
+		env.functions[JNI_GetStaticMethodID],
 	)
-	return f(env, obj)
+	return f(env, cls, name, sig)
 }
 
 @(private = "file")
@@ -2295,14 +3110,11 @@ android_jni_delete_local_ref :: proc(env: ^JNI_Env, obj: JNI_Object) {
 }
 
 @(private = "file")
-android_jni_delete_global_ref :: proc(env: ^JNI_Env, obj: JNI_Object) {
-	if obj == nil {return}
-	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object))(env.functions[JNI_DeleteGlobalRef])
-	f(env, obj)
-}
-
-@(private = "file")
-android_jni_new_object_0 :: proc(env: ^JNI_Env, cls: JNI_Object, ctor: JNI_Method) -> JNI_Object {
+android_jni_new_object_0 :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	ctor: JNI_Method,
+) -> JNI_Object {
 	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, ctor: JNI_Method) -> JNI_Object)(
 		env.functions[JNI_NewObject],
 	)
@@ -2317,29 +3129,14 @@ android_jni_new_object_1 :: proc(
 	arg: JNI_Object,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		ctor: JNI_Method,
-		arg: JNI_Object,
-	) -> JNI_Object)(env.functions[JNI_NewObject])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			ctor: JNI_Method,
+			arg: JNI_Object,
+		) -> JNI_Object)(
+		env.functions[JNI_NewObject],
+	)
 	return f(env, cls, ctor, arg)
-}
-
-@(private = "file")
-android_jni_new_object_2_int :: proc(
-	env: ^JNI_Env,
-	cls: JNI_Object,
-	ctor: JNI_Method,
-	a, b: i32,
-) -> JNI_Object {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		ctor: JNI_Method,
-		a: i32,
-		b: i32,
-	) -> JNI_Object)(env.functions[JNI_NewObject])
-	return f(env, cls, ctor, a, b)
 }
 
 @(private = "file")
@@ -2348,25 +3145,10 @@ android_jni_get_field :: proc(
 	cls: JNI_Object,
 	name, sig: cstring,
 ) -> JNI_Field {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		name: cstring,
-		sig: cstring,
-	) -> JNI_Field)(env.functions[JNI_GetFieldID])
-	return f(env, cls, name, sig)
-}
-
-@(private = "file")
-android_jni_get_object_field :: proc(
-	env: ^JNI_Env,
-	obj: JNI_Object,
-	field: JNI_Field,
-) -> JNI_Object {
-	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, field: JNI_Field) -> JNI_Object)(
-		env.functions[JNI_GetObjectField],
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, name: cstring, sig: cstring) -> JNI_Field)(
+		env.functions[JNI_GetFieldID],
 	)
-	return f(env, obj, field)
+	return f(env, cls, name, sig)
 }
 
 @(private = "file")
@@ -2386,40 +3168,10 @@ android_jni_get_float_field :: proc(env: ^JNI_Env, obj: JNI_Object, field: JNI_F
 }
 
 @(private = "file")
-android_jni_set_int_field :: proc(
-	env: ^JNI_Env,
-	obj: JNI_Object,
-	field: JNI_Field,
-	value: i32,
-) {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		field: JNI_Field,
-		value: i32,
-	))(env.functions[JNI_SetIntField])
-	f(env, obj, field, value)
-}
-
-@(private = "file")
-android_jni_set_float_field :: proc(
-	env: ^JNI_Env,
-	obj: JNI_Object,
-	field: JNI_Field,
-	value: f32,
-) {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		field: JNI_Field,
-		value: f32,
-	))(env.functions[JNI_SetFloatField])
-	f(env, obj, field, value)
-}
-
-@(private = "file")
 android_jni_get_array_length :: proc(env: ^JNI_Env, array: JNI_Object) -> i32 {
-	f := (proc "c" (env: ^JNI_Env, array: JNI_Object) -> i32)(env.functions[JNI_GetArrayLength])
+	f := (proc "c" (env: ^JNI_Env, array: JNI_Object) -> i32)(
+		env.functions[JNI_GetArrayLength],
+	)
 	return f(env, array)
 }
 
@@ -2429,11 +3181,9 @@ android_jni_get_object_array_element :: proc(
 	array: JNI_Object,
 	index: i32,
 ) -> JNI_Object {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		array: JNI_Object,
-		index: i32,
-	) -> JNI_Object)(env.functions[JNI_GetObjectArrayElement])
+	f := (proc "c" (env: ^JNI_Env, array: JNI_Object, index: i32) -> JNI_Object)(
+		env.functions[JNI_GetObjectArrayElement],
+	)
 	return f(env, array, index)
 }
 
@@ -2450,13 +3200,9 @@ android_jni_set_int_array_region :: proc(
 	start, len: i32,
 	buf: [^]i32,
 ) {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		array: JNI_Object,
-		start: i32,
-		len: i32,
-		buf: [^]i32,
-	))(env.functions[JNI_SetIntArrayRegion])
+	f := (proc "c" (env: ^JNI_Env, array: JNI_Object, start: i32, len: i32, buf: [^]i32))(
+		env.functions[JNI_SetIntArrayRegion],
+	)
 	f(env, array, start, len, buf)
 }
 
@@ -2468,7 +3214,9 @@ android_jni_push_local_frame :: proc(env: ^JNI_Env, capacity: i32) -> i32 {
 
 @(private = "file")
 android_jni_pop_local_frame :: proc(env: ^JNI_Env) {
-	f := (proc "c" (env: ^JNI_Env, result: JNI_Object) -> JNI_Object)(env.functions[JNI_PopLocalFrame])
+	f := (proc "c" (env: ^JNI_Env, result: JNI_Object) -> JNI_Object)(
+		env.functions[JNI_PopLocalFrame],
+	)
 	_ = f(env, nil)
 }
 
@@ -2533,7 +3281,11 @@ android_jni_utf8 :: proc(env: ^JNI_Env, str: JNI_Object) -> ([]u8, bool) {
 }
 
 @(private = "file")
-android_jni_call_object_0 :: proc(env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> JNI_Object {
+android_jni_call_object_0 :: proc(
+	env: ^JNI_Env,
+	obj: JNI_Object,
+	method: JNI_Method,
+) -> JNI_Object {
 	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> JNI_Object)(
 		env.functions[JNI_CallObjectMethod],
 	)
@@ -2548,11 +3300,13 @@ android_jni_call_object_1 :: proc(
 	arg: JNI_Object,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		method: JNI_Method,
-		arg: JNI_Object,
-	) -> JNI_Object)(env.functions[JNI_CallObjectMethod])
+			env: ^JNI_Env,
+			obj: JNI_Object,
+			method: JNI_Method,
+			arg: JNI_Object,
+		) -> JNI_Object)(
+		env.functions[JNI_CallObjectMethod],
+	)
 	return f(env, obj, method, arg)
 }
 
@@ -2564,11 +3318,13 @@ android_jni_call_object_int :: proc(
 	arg: i32,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		method: JNI_Method,
-		arg: i32,
-	) -> JNI_Object)(env.functions[JNI_CallObjectMethod])
+			env: ^JNI_Env,
+			obj: JNI_Object,
+			method: JNI_Method,
+			arg: i32,
+		) -> JNI_Object)(
+		env.functions[JNI_CallObjectMethod],
+	)
 	return f(env, obj, method, arg)
 }
 
@@ -2592,17 +3348,103 @@ android_jni_call_static_int_2 :: proc(
 	a, b: i32,
 ) -> i32 {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		a: i32,
-		b: i32,
-	) -> i32)(env.functions[JNI_CallStaticIntMethod])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			a: i32,
+			b: i32,
+		) -> i32)(
+		env.functions[JNI_CallStaticIntMethod],
+	)
 	return f(env, cls, method, a, b)
 }
 
 @(private = "file")
-android_jni_call_static_long_0 :: proc(env: ^JNI_Env, cls: JNI_Object, method: JNI_Method) -> i64 {
+android_jni_call_static_int_0 :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	method: JNI_Method,
+) -> i32 {
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, method: JNI_Method) -> i32)(
+		env.functions[JNI_CallStaticIntMethod],
+	)
+	return f(env, cls, method)
+}
+
+@(private = "file")
+android_jni_call_static_int_activity :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	method: JNI_Method,
+	activity: JNI_Object,
+) -> i32 {
+	f := (proc "c" (
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			activity: JNI_Object,
+		) -> i32)(
+		env.functions[JNI_CallStaticIntMethod],
+	)
+	return f(env, cls, method, activity)
+}
+
+@(private = "file")
+android_jni_get_int_array_region :: proc(
+	env: ^JNI_Env,
+	array: JNI_Object,
+	start, len: i32,
+	buf: [^]i32,
+) {
+	f := (proc "c" (env: ^JNI_Env, array: JNI_Object, start, len: i32, buf: [^]i32))(
+		env.functions[JNI_GetIntArrayRegion],
+	)
+	f(env, array, start, len, buf)
+}
+
+@(private = "file")
+android_jni_get_static_field :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	name, sig: cstring,
+) -> JNI_Field {
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, name: cstring, sig: cstring) -> JNI_Field)(
+		env.functions[JNI_GetStaticFieldID],
+	)
+	return f(env, cls, name, sig)
+}
+
+@(private = "file")
+android_jni_get_static_int_field :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	field: JNI_Field,
+) -> i32 {
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, field: JNI_Field) -> i32)(
+		env.functions[JNI_GetStaticIntField],
+	)
+	return f(env, cls, field)
+}
+
+@(private = "file")
+android_jni_get_byte_array_region :: proc(
+	env: ^JNI_Env,
+	array: JNI_Object,
+	start, len: i32,
+	buf: [^]i8,
+) {
+	f := (proc "c" (env: ^JNI_Env, array: JNI_Object, start, len: i32, buf: [^]i8))(
+		env.functions[JNI_GetByteArrayRegion],
+	)
+	f(env, array, start, len, buf)
+}
+
+@(private = "file")
+android_jni_call_static_long_0 :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	method: JNI_Method,
+) -> i64 {
 	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, method: JNI_Method) -> i64)(
 		env.functions[JNI_CallStaticLongMethod],
 	)
@@ -2617,11 +3459,13 @@ android_jni_call_static_object_1 :: proc(
 	arg: JNI_Object,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		arg: JNI_Object,
-	) -> JNI_Object)(env.functions[JNI_CallStaticObjectMethod])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			arg: JNI_Object,
+		) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
 	return f(env, cls, method, arg)
 }
 
@@ -2634,12 +3478,14 @@ android_jni_call_static_object_2 :: proc(
 	b: JNI_Object,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		a: JNI_Object,
-		b: JNI_Object,
-	) -> JNI_Object)(env.functions[JNI_CallStaticObjectMethod])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			a: JNI_Object,
+			b: JNI_Object,
+		) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
 	return f(env, cls, method, a, b)
 }
 
@@ -2651,11 +3497,13 @@ android_jni_call_static_object_int :: proc(
 	arg: i32,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		arg: i32,
-	) -> JNI_Object)(env.functions[JNI_CallStaticObjectMethod])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			arg: i32,
+		) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
 	return f(env, cls, method, arg)
 }
 
@@ -2668,12 +3516,14 @@ android_jni_call_static_object_object_int :: proc(
 	b: i32,
 ) -> JNI_Object {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		a: JNI_Object,
-		b: i32,
-	) -> JNI_Object)(env.functions[JNI_CallStaticObjectMethod])
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			a: JNI_Object,
+			b: i32,
+		) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
 	return f(env, cls, method, a, b)
 }
 
@@ -2689,14 +3539,6 @@ android_jni_call_int_0 :: proc(env: ^JNI_Env, obj: JNI_Object, method: JNI_Metho
 android_jni_call_float_0 :: proc(env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> f32 {
 	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> f32)(
 		env.functions[JNI_CallFloatMethod],
-	)
-	return f(env, obj, method)
-}
-
-@(private = "file")
-android_jni_call_boolean_0 :: proc(env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> u8 {
-	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> u8)(
-		env.functions[JNI_CallBooleanMethod],
 	)
 	return f(env, obj, method)
 }
@@ -2744,12 +3586,14 @@ android_jni_call_boolean_object_int :: proc(
 	b: i32,
 ) -> u8 {
 	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		method: JNI_Method,
-		a: JNI_Object,
-		b: i32,
-	) -> u8)(env.functions[JNI_CallBooleanMethod])
+			env: ^JNI_Env,
+			obj: JNI_Object,
+			method: JNI_Method,
+			a: JNI_Object,
+			b: i32,
+		) -> u8)(
+		env.functions[JNI_CallBooleanMethod],
+	)
 	return f(env, obj, method, a, b)
 }
 
@@ -2760,12 +3604,9 @@ android_jni_call_boolean_1 :: proc(
 	method: JNI_Method,
 	arg: u8,
 ) -> u8 {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		method: JNI_Method,
-		arg: u8,
-	) -> u8)(env.functions[JNI_CallBooleanMethod])
+	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method, arg: u8) -> u8)(
+		env.functions[JNI_CallBooleanMethod],
+	)
 	return f(env, obj, method, arg)
 }
 
@@ -2776,12 +3617,9 @@ android_jni_call_void_1 :: proc(
 	method: JNI_Method,
 	arg: JNI_Object,
 ) {
-	f := (proc "c" (
-		env: ^JNI_Env,
-		obj: JNI_Object,
-		method: JNI_Method,
-		arg: JNI_Object,
-	))(env.functions[JNI_CallVoidMethod])
+	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method, arg: JNI_Object))(
+		env.functions[JNI_CallVoidMethod],
+	)
 	f(env, obj, method, arg)
 }
 
@@ -2805,30 +3643,8 @@ android_jni_clipboard_manager :: proc(env: ^JNI_Env) -> JNI_Object {
 }
 
 @(private = "file")
-android_jni_window :: proc(env: ^JNI_Env) -> JNI_Object {
-	if android_activity == nil {return nil}
-	activity := android_activity.clazz
-	if activity == nil {return nil}
-	cls := android_jni_get_object_class(env, activity)
-	if cls == nil {return nil}
-	get_window := android_jni_get_method(env, cls, "getWindow", "()Landroid/view/Window;")
-	if get_window == nil {return nil}
-	return android_jni_call_object_0(env, activity, get_window)
-}
-
-@(private = "file")
-android_jni_decor_view :: proc(env: ^JNI_Env) -> JNI_Object {
-	window := android_jni_window(env)
-	if window == nil {return nil}
-	cls := android_jni_get_object_class(env, window)
-	if cls == nil {return nil}
-	get_decor := android_jni_get_method(env, cls, "getDecorView", "()Landroid/view/View;")
-	if get_decor == nil {return nil}
-	return android_jni_call_object_0(env, window, get_decor)
-}
-
-@(private = "file")
 android_activity_display_id :: proc() -> i32 {
+	if android_cached_display_id >= 0 {return android_cached_display_id}
 	if android_activity == nil {return -1}
 	env, attached := android_jni_env()
 	if env == nil {return -1}
@@ -2839,27 +3655,39 @@ android_activity_display_id :: proc() -> i32 {
 	activity := android_activity.clazz
 	cls := android_jni_get_object_class(env, activity)
 	if cls == nil {return -1}
-	get_wm := android_jni_get_method(
-		env,
-		cls,
-		"getWindowManager",
-		"()Landroid/view/WindowManager;",
-	)
-	wm := get_wm != nil ? android_jni_call_object_0(env, activity, get_wm) : nil
-	if wm == nil {return -1}
-	wm_cls := android_jni_get_object_class(env, wm)
-	get_display := android_jni_get_method(
-		env,
-		wm_cls,
-		"getDefaultDisplay",
-		"()Landroid/view/Display;",
-	)
-	display := get_display != nil ? android_jni_call_object_0(env, wm, get_display) : nil
-	if display == nil {return -1}
-	display_cls := android_jni_get_object_class(env, display)
-	get_id := android_jni_get_method(env, display_cls, "getDisplayId", "()I")
-	if get_id == nil {return -1}
-	return android_jni_call_int_0(env, display, get_id)
+	android_ensure_java_methods(env, cls)
+	method := android_java_methods.display_id
+	if method == nil {return -1}
+	id := android_jni_call_static_int_activity(env, cls, method, activity)
+	if android_jni_exception_check(env) {return -1}
+	if id >= 0 {android_cached_display_id = id}
+	return id
+}
+
+@(private = "file")
+android_read_window_insets :: proc() -> Rect {
+	if android_activity == nil {return {}}
+	env, attached := android_jni_env()
+	if env == nil {return {}}
+	defer android_jni_detach(attached)
+	if android_jni_push_local_frame(env, 8) != 0 {return {}}
+	defer android_jni_pop_local_frame(env)
+	cls := android_jni_get_object_class(env, android_activity.clazz)
+	if cls == nil {return {}}
+	android_ensure_java_methods(env, cls)
+	method := android_java_methods.poll_insets
+	if method == nil {return {}}
+	packed := android_jni_call_static_long_0(env, cls, method)
+	if android_jni_exception_check(env) || packed == 0 {return {}}
+	v := u64(packed)
+	density := android_density()
+	conv :: proc(px: u64, density: f32) -> i32 {return i32(f32(px) / density)}
+	return {
+		x = conv(v & 0xffff, density),
+		y = conv((v >> 16) & 0xffff, density),
+		w = conv((v >> 32) & 0xffff, density),
+		h = conv((v >> 48) & 0xffff, density),
+	}
 }
 
 @(private = "file")
@@ -2893,25 +3721,30 @@ android_pointer_icon_type :: proc(shape: Cursor_Shape) -> i32 {
 }
 
 @(private = "file")
-android_java_call_void :: proc(
-	env: ^JNI_Env,
-	name, sig: cstring,
-	args: []JNI_Value,
-) -> bool {
+android_activity_sig_into :: proc(buf: []u8, suffix: string) -> cstring {
+	if len(buf) < 2 {return ""}
+	buf[0] = '('
+	n := copy(buf[1:], ANDROID_ACTIVITY_JNI_SIG)
+	m := copy(buf[1 + n:], suffix)
+	buf[1 + n + m] = 0
+	return cstring(&buf[0])
+}
+
+@(private = "file")
+android_java_call_void :: proc(env: ^JNI_Env, name, sig: cstring, args: []JNI_Value) -> bool {
 	if env == nil || android_activity == nil {return false}
 	frame := android_jni_push_local_frame(env, 8) == 0
 	if frame {defer android_jni_pop_local_frame(env)}
 
 	cls := android_jni_get_object_class(env, android_activity.clazz)
 	if cls == nil {return false}
-	method := android_jni_get_static_method(env, cls, name, sig)
+	sig_buf: [192]u8
+	full_sig := android_activity_sig_into(sig_buf[:], string(sig))
+	method := android_jni_get_static_method(env, cls, name, full_sig)
 	if method == nil {return false}
-	f := (proc "c" (
-		env: ^JNI_Env,
-		cls: JNI_Object,
-		method: JNI_Method,
-		args: [^]JNI_Value,
-	))(env.functions[JNI_CallStaticVoidMethodA])
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, method: JNI_Method, args: [^]JNI_Value))(
+		env.functions[JNI_CallStaticVoidMethodA],
+	)
 	f(env, cls, method, raw_data(args))
 	return !android_jni_exception_check(env)
 }
@@ -2975,9 +3808,13 @@ android_java_ui_ints :: proc(name, sig: cstring, values: []i32) -> bool {
 	defer android_jni_detach(attached)
 	args: [8]JNI_Value
 	if len(values) + 1 > len(args) {return false}
-	args[0] = {l = android_activity.clazz}
+	args[0] = {
+		l = android_activity.clazz,
+	}
 	for value, i in values {
-		args[i + 1] = {i = value}
+		args[i + 1] = {
+			i = value,
+		}
 	}
 	return android_java_call_void(env, name, sig, args[:len(values) + 1])
 }
@@ -3013,32 +3850,27 @@ android_set_custom_pointer_icon :: proc(cursor: ^Android_Cursor) -> bool {
 		{i = 0},
 		{i = 0},
 	}
-	return android_java_call_void(
-		env,
-		"setCustomPointerIconUI",
-		"(Landroid/app/NativeActivity;[IIIII)V",
-		args[:],
-	)
+	return android_java_call_void(env, "setCustomPointerIconUI", "[IIIII)V", args[:])
 }
 
 @(private = "file")
 android_set_pointer_icon_type :: proc(icon_type: i32) -> bool {
-	return android_java_ui_int("setPointerIconUI", "(Landroid/app/NativeActivity;I)V", icon_type)
+	return android_java_ui_int("setPointerIconUI", "I)V", icon_type)
 }
 
 @(private = "file")
 android_set_view_visibility :: proc(visible: bool) -> bool {
-	return android_java_ui_bool("setVisibleUI", "(Landroid/app/NativeActivity;Z)V", visible)
+	return android_java_ui_bool("setVisibleUI", "Z)V", visible)
 }
 
 @(private = "file")
 android_set_immersive :: proc(enabled: bool) -> bool {
-	return android_java_ui_bool("setImmersiveUI", "(Landroid/app/NativeActivity;Z)V", enabled)
+	return android_java_ui_bool("setImmersiveUI", "Z)V", enabled)
 }
 
 @(private = "file")
 android_request_focus :: proc() -> bool {
-	return android_java_ui_noarg("requestFocusUI", "(Landroid/app/NativeActivity;)V")
+	return android_java_ui_noarg("requestFocusUI", ")V")
 }
 
 // ---------------------------------------------------------------------------
@@ -3047,10 +3879,7 @@ android_request_focus :: proc() -> bool {
 
 platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 	if android_activity == nil {return false}
-	if data.type != .Text &&
-	   data.type != .Unknown &&
-	   data.type != .File &&
-	   data.type != .URL {
+	if data.type != .Text && data.type != .Unknown && data.type != .File && data.type != .URL {
 		return false
 	}
 
@@ -3097,7 +3926,12 @@ platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 					}
 					uri_text := android_jni_new_string(env, string(data.data))
 					if parse != nil && uri_text != nil {
-						uri := android_jni_call_static_object_1(env, uri_class, parse, uri_text)
+						uri := android_jni_call_static_object_1(
+							env,
+							uri_class,
+							parse,
+							uri_text,
+						)
 						new_raw_uri := android_jni_get_static_method(
 							env,
 							clip_class,
@@ -3139,7 +3973,31 @@ platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 	return ok
 }
 
+@(private = "file")
+android_read_clipboard_image :: proc() -> (Transfer_Data, bool) {
+	if android_activity == nil {return {}, false}
+	env, attached := android_jni_env()
+	if env == nil {return {}, false}
+	defer android_jni_detach(attached)
+	if android_jni_push_local_frame(env, 8) != 0 {return {}, false}
+	defer android_jni_pop_local_frame(env)
+	cls := android_jni_get_object_class(env, android_activity.clazz)
+	if cls == nil {return {}, false}
+	android_ensure_java_methods(env, cls)
+	method := android_java_methods.read_image_clipboard
+	if method == nil {return {}, false}
+	arr := android_jni_call_static_object_1(env, cls, method, android_activity.clazz)
+	if arr == nil || android_jni_exception_check(env) {return {}, false}
+	n := android_jni_get_array_length(env, arr)
+	if n <= 0 || android_jni_exception_check(env) {return {}, false}
+	bytes := make([]u8, int(n))
+	android_jni_get_byte_array_region(env, arr, 0, n, ([^]i8)(raw_data(bytes)))
+	if android_jni_exception_check(env) {delete(bytes); return {}, false}
+	return {data = bytes, type = .Image}, true
+}
+
 platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
+	if requested == .Image {return android_read_clipboard_image()}
 	if android_activity == nil {return {}, false}
 
 	env, attached := android_jni_env()
@@ -3205,13 +4063,25 @@ platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, boo
 													to_string,
 												)
 												if str != nil {
-													if bytes, read := android_jni_utf8(env, str); read {
+													if bytes, read := android_jni_utf8(
+														env,
+														str,
+													); read {
 														typ := Transfer_Type.File
-														if strings.has_prefix(string(bytes), "http://") ||
-														   strings.has_prefix(string(bytes), "https://") {
+														if strings.has_prefix(
+															   string(bytes),
+															   "http://",
+														   ) ||
+														   strings.has_prefix(
+															   string(bytes),
+															   "https://",
+														   ) {
 															typ = .URL
 														}
-														data = {data = bytes, type = typ}
+														data = {
+															data = bytes,
+															type = typ,
+														}
 														ok = true
 													}
 												}
@@ -3236,7 +4106,10 @@ platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, boo
 											android_activity.clazz,
 										)
 										if text_obj != nil {
-											text_class := android_jni_get_object_class(env, text_obj)
+											text_class := android_jni_get_object_class(
+												env,
+												text_obj,
+											)
 											to_string := android_jni_get_method(
 												env,
 												text_class,
@@ -3250,9 +4123,14 @@ platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, boo
 													to_string,
 												)
 												if str != nil {
-													if bytes, read := android_jni_utf8(env, str);
-													   read {
-														data = {data = bytes, type = .Text}
+													if bytes, read := android_jni_utf8(
+														env,
+														str,
+													); read {
+														data = {
+															data = bytes,
+															type = .Text,
+														}
 														ok = true
 													}
 												}
@@ -3306,8 +4184,7 @@ android_surface_create :: proc(
 	surface.format = format
 	surface.native.w, surface.native.h = w, h
 	surface.native.format = .RGBA8
-	surface.native.buffer = _alloc_bytes(uint(w * h * 4))
-	return surface.native.buffer != nil
+	return true
 }
 
 platform_create_surface_ptr :: proc(
@@ -3373,22 +4250,24 @@ android_window_blit_surface :: proc(win: ^Window, surface: ^Surface) -> bool {
 		dest := ([^]u8)(buffer.bits)
 		dest_stride := int(buffer.stride) * 4
 		for y in 0 ..< int(ph) {
-			d := dest[y * dest_stride:][: int(pw) * 4]
+			d := dest[y * dest_stride:][:int(pw) * 4]
 			s := surface.data[y * src_stride:][:]
-			convert_image_data(
-				d,
-				pw,
-				1,
-				.RGBA8,
-				s,
-				surface.format,
-				surface.convert_func,
-			)
+			convert_image_data(d, pw, 1, .RGBA8, s, surface.format, surface.convert_func)
+		}
+		for y in 0 ..< int(ph) {
+			base := y * dest_stride + int(pw) * 4
+			for x in base ..< (y + 1) * dest_stride {dest[x] = 0}
+		}
+		for y in int(ph) ..< int(buffer.height) {
+			for x in 0 ..< dest_stride {dest[y * dest_stride + x] = 0}
 		}
 	case WINDOW_FORMAT_RGB_565:
 		dest := ([^]u16)(buffer.bits)
-		row := make([]u8, int(pw) * 4)
-		defer delete(row)
+		if len(surface.scratch) < int(pw) * 4 {
+			delete(surface.scratch)
+			surface.scratch = make([]u8, int(pw) * 4)
+		}
+		row := surface.scratch[:int(pw) * 4]
 		for y in 0 ..< int(ph) {
 			s := surface.data[y * src_stride:][:]
 			convert_image_data(row, pw, 1, .RGBA8, s, surface.format, surface.convert_func)
@@ -3397,6 +4276,14 @@ android_window_blit_surface :: proc(win: ^Window, surface: ^Surface) -> bool {
 				g := u16(row[x * 4 + 1])
 				b := u16(row[x * 4 + 2])
 				dest[y * int(buffer.stride) + x] = (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
+			}
+			for x in int(pw) ..< int(buffer.stride) {
+				dest[y * int(buffer.stride) + x] = 0
+			}
+		}
+		for y in int(ph) ..< int(buffer.height) {
+			for x in 0 ..< int(buffer.stride) {
+				dest[y * int(buffer.stride) + x] = 0
 			}
 		}
 	case:
@@ -3421,6 +4308,8 @@ platform_surface_free_ptr :: proc(surface: ^Surface) {
 		free(surface.native.buffer)
 		surface.native.buffer = nil
 	}
+	delete(surface.scratch)
+	surface.scratch = nil
 	surface.data = nil
 	surface.w, surface.h = 0, 0
 }
@@ -3431,11 +4320,10 @@ platform_surface_free_ptr :: proc(surface: ^Surface) {
 
 @(private = "file")
 android_poll_monitor_fallback :: proc() {
-	node := find_or_create_monitor_node()
+	node := android_find_monitor_node_by_id(0)
 	if node == nil {return}
 	if info.monitors.primary == nil {info.monitors.primary = node}
 	node.disconnected = false
-	node.platform_id = 1
 
 	if node.modes != nil {
 		delete(node.modes[:node.mode_count])
@@ -3450,12 +4338,12 @@ android_poll_monitor_fallback :: proc() {
 	m.node = node
 	m.x, m.y = 0, 0
 	m.mode = {
-		w             = w,
-		h             = h,
-		refresh_rate  = 0,
-		red           = 8,
-		green         = 8,
-		blue          = 8,
+		w            = w,
+		h            = h,
+		refresh_rate = 0,
+		red          = 8,
+		green        = 8,
+		blue         = 8,
 	}
 	m.pixel_ratio = scale
 	m.scale_x, m.scale_y = scale, scale
@@ -3495,7 +4383,8 @@ android_display_monitor :: proc(
 	id := get_id != nil ? android_jni_call_int_0(env, display, get_id) : 0
 
 	get_state := android_jni_get_method(env, disp_cls, "getState", "()I")
-	if get_state != nil && android_jni_call_int_0(env, display, get_state) != DISPLAY_STATE_ON {
+	if get_state != nil &&
+	   android_jni_call_int_0(env, display, get_state) != DISPLAY_STATE_ON {
 		return nil
 	}
 
@@ -3683,7 +4572,8 @@ android_poll_monitors_impl :: proc() {
 		"getDisplays",
 		"()[Landroid/view/Display;",
 	)
-	displays := get_displays != nil ? android_jni_call_object_0(env, manager, get_displays) : nil
+	displays :=
+		get_displays != nil ? android_jni_call_object_0(env, manager, get_displays) : nil
 	if displays == nil {
 		android_poll_monitor_fallback()
 		return
@@ -3732,6 +4622,12 @@ android_poll_monitors_impl :: proc() {
 			}
 		}
 	}
+
+	if info.monitors.primary != nil {
+		android_cached_display_id = i32(info.monitors.primary.platform_id)
+	} else {
+		android_cached_display_id = -1
+	}
 }
 
 platform_poll_monitors :: proc() {android_poll_monitors_impl()}
@@ -3752,7 +4648,9 @@ platform_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> b
 	rx, ry, rw, rh := mon.x, mon.y, mon.mode.w, mon.mode.h
 
 	// The content rect excludes system bars, cutouts and (when visible) the IME.
-	if android_app != nil {
+	is_primary :=
+		info != nil && info.monitors.primary != nil && &info.monitors.primary.mon == mon
+	if is_primary && android_app != nil {
 		r := android_app.contentRect
 		if r.right > r.left && r.bottom > r.top {
 			d := android_density()

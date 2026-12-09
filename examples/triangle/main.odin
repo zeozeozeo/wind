@@ -1,18 +1,18 @@
 package main
 
-import "core:fmt"
 import wind "../.."
+import "core:fmt"
 
 glClearColor: proc "c" (r, g, b, a: f32)
-glClear:      proc "c" (mask: u32)
-glViewport:   proc "c" (x, y: i32, w, h: i32)
-glBegin:      proc "c" (mode: u32)
-glColor3f:    proc "c" (r, g, b: f32)
-glVertex2f:   proc "c" (x, y: f32)
-glEnd:        proc "c" ()
+glClear: proc "c" (mask: u32)
+glViewport: proc "c" (x, y: i32, w, h: i32)
+glBegin: proc "c" (mode: u32)
+glColor3f: proc "c" (r, g, b: f32)
+glVertex2f: proc "c" (x, y: f32)
+glEnd: proc "c" ()
 
 GL_COLOR_BUFFER_BIT :: u32(0x00004000)
-GL_TRIANGLES        :: u32(0x0004)
+GL_TRIANGLES :: u32(0x0004)
 
 load :: proc(name: string, dst: ^$T) {
 	dst^ = (T)(wind.get_proc_address_opengl(name))
@@ -45,7 +45,7 @@ main :: proc() {
 		wind.poll_events()
 		for {
 			e, ok := wind.window_check_event(win)
-			if !ok { break }
+			if !ok {break}
 			if key, is_key := e.(wind.Key_Event); is_key && key.pressed && key.key == .Escape {
 				wind.window_set_should_close(win, true)
 			}
@@ -57,8 +57,8 @@ main :: proc() {
 		glClear(GL_COLOR_BUFFER_BIT)
 
 		glBegin(GL_TRIANGLES)
-		glColor3f(1.0, 0.2, 0.2); glVertex2f( 0.0,  0.7)
-		glColor3f(0.2, 1.0, 0.2); glVertex2f( 0.7, -0.6)
+		glColor3f(1.0, 0.2, 0.2); glVertex2f(0.0, 0.7)
+		glColor3f(0.2, 1.0, 0.2); glVertex2f(0.7, -0.6)
 		glColor3f(0.2, 0.2, 1.0); glVertex2f(-0.7, -0.6)
 		glEnd()
 

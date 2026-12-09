@@ -19,6 +19,7 @@ foreign import libsystem "system:System"
 foreign import core_foundation "system:CoreFoundation.framework"
 foreign import carbon "system:Carbon.framework"
 foreign import core_graphics "system:CoreGraphics.framework"
+foreign import iokit "system:IOKit.framework"
 
 @(default_calling_convention = "c")
 foreign libsystem {
@@ -37,6 +38,28 @@ foreign core_foundation {
 	CFArrayGetValueAtIndex :: proc(array: rawptr, index: c.long) -> rawptr ---
 	CFRelease :: proc(obj: rawptr) ---
 	CFDataGetBytePtr :: proc(data: rawptr) -> [^]u8 ---
+	CFRunLoopGetMain :: proc() -> rawptr ---
+	CFRunLoopRunInMode :: proc(mode: rawptr, seconds: f64, return_after_sources: bool) -> i32 ---
+	kCFRunLoopDefaultMode: rawptr
+}
+
+@(default_calling_convention = "c")
+foreign iokit {
+	IOHIDManagerCreate :: proc(allocator: rawptr, options: u32) -> rawptr ---
+	IOHIDManagerOpen :: proc(manager: rawptr, options: u32) -> i32 ---
+	IOHIDManagerCopyDevices :: proc(manager: rawptr) -> rawptr ---
+	IOHIDManagerScheduleWithRunLoop :: proc(manager: rawptr, runloop: rawptr, mode: rawptr) ---
+	IOHIDDeviceGetPrimaryUsagePage :: proc(device: rawptr) -> c.int32_t ---
+	IOHIDDeviceGetPrimaryUsage :: proc(device: rawptr) -> c.int32_t ---
+	IOHIDDeviceCopyMatchingElements :: proc(device: rawptr, matching: rawptr, options: u32) -> rawptr ---
+	IOHIDDeviceCopyValue :: proc(device: rawptr, element: rawptr) -> rawptr ---
+	IOHIDElementGetType :: proc(element: rawptr) -> u32 ---
+	IOHIDElementGetUsagePage :: proc(element: rawptr) -> c.int32_t ---
+	IOHIDElementGetUsage :: proc(element: rawptr) -> c.int32_t ---
+	IOHIDElementGetLogicalMin :: proc(element: rawptr) -> c.int32_t ---
+	IOHIDElementGetLogicalMax :: proc(element: rawptr) -> c.int32_t ---
+	IOHIDValueGetIntegerValue :: proc(value: rawptr) -> c.int64_t ---
+	IOHIDValueGetFloatValue :: proc(value: rawptr) -> f64 ---
 }
 
 @(default_calling_convention = "c", link_prefix = "CG")
@@ -1583,6 +1606,9 @@ platform_poll_events :: proc() {
 		}
 		objc.Application_sendEvent(p.app, e)
 	}
+	macos_poll_hid_gamepads()
+	macos_poll_low_memory()
+	poll_gamepad_events()
 }
 
 platform_wait_for_event :: proc(wait_ms: i32) {
@@ -2779,4 +2805,243 @@ platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
 platform_egl_context_get_surface :: proc(ctx: ^GL_Context) -> rawptr {
 	_ = ctx
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Gamepads (IOKit HID)
+// ---------------------------------------------------------------------------
+
+@(private = "file")
+mac_hid_manager: rawptr
+
+@(private = "file")
+macos_hid_manager :: proc() -> rawptr {
+	if mac_hid_manager != nil {return mac_hid_manager}
+	m := IOHIDManagerCreate(nil, 0)
+	if m == nil {return nil}
+	IOHIDManagerOpen(m, 0)
+	IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), kCFRunLoopDefaultMode)
+	mac_hid_manager = m
+	return m
+}
+
+@(private = "file")
+macos_poll_hid_gamepads :: proc() {
+	if macos_hid_manager() == nil {return}
+	CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true)
+}
+
+@(private = "file")
+macos_gamepad_device_at :: proc(index: int) -> (device: rawptr, owned: rawptr) {
+	manager := macos_hid_manager()
+	if manager == nil {return nil, nil}
+	devices := IOHIDManagerCopyDevices(manager)
+	if devices == nil {return nil, nil}
+	n := int(CFArrayGetCount(devices))
+	seen := 0
+	for i in 0 ..< n {
+		dev := CFArrayGetValueAtIndex(devices, c.long(i))
+		if dev == nil {continue}
+		if IOHIDDeviceGetPrimaryUsagePage(dev) != 1 {continue} 	// Generic Desktop
+		usage := IOHIDDeviceGetPrimaryUsage(dev)
+		if usage != 4 && usage != 5 {continue} 	// Joystick, Gamepad
+		if seen == index {return dev, devices}
+		seen += 1
+	}
+	CFRelease(devices)
+	return nil, nil
+}
+
+@(private = "file")
+macos_read_gamepad :: proc(device: rawptr) -> Gamepad_State {
+	st: Gamepad_State
+	st.connected = true
+	elements := IOHIDDeviceCopyMatchingElements(device, nil, 0)
+	if elements == nil {return st}
+	defer CFRelease(elements)
+
+	seen_lt, seen_rt := false, false
+	digital_lt, digital_rt := false, false
+	n := int(CFArrayGetCount(elements))
+	for ei in 0 ..< n {
+		el := CFArrayGetValueAtIndex(elements, c.long(ei))
+		if el == nil || IOHIDElementGetType(el) != 1 {continue} 	// input elements only
+		value := IOHIDDeviceCopyValue(device, el)
+		if value == nil {continue}
+		defer CFRelease(value)
+		page := IOHIDElementGetUsagePage(el)
+		usage := IOHIDElementGetUsage(el)
+		lo := f32(IOHIDElementGetLogicalMin(el))
+		hi := f32(IOHIDElementGetLogicalMax(el))
+		range := hi - lo
+		norm := f32(0)
+		if range > 0 {norm = (f32(IOHIDValueGetFloatValue(value)) - lo) / range}
+		switch page {
+		case 1:
+			// Generic Desktop
+			switch usage {
+			case 0x30:
+				st.left_x = clamp(norm * 2 - 1, -1, 1) // X
+			case 0x31:
+				st.left_y = clamp(norm * 2 - 1, -1, 1) // Y
+			case 0x33:
+				st.right_x = clamp(norm * 2 - 1, -1, 1) // RX
+			case 0x34:
+				st.right_y = clamp(norm * 2 - 1, -1, 1) // RY
+			case 0x32:
+				st.left_trigger = clamp(norm, 0, 1); seen_lt = true // Z
+			case 0x35:
+				st.right_trigger = clamp(norm, 0, 1); seen_rt = true // Rz
+			case 0x36:
+				// Slider: first one is LT, second is RT
+				if !seen_lt {st.left_trigger = clamp(norm, 0, 1); seen_lt = true} else if !seen_rt {
+					st.right_trigger = clamp(norm, 0, 1); seen_rt = true
+				}
+			case 0x39:
+				// Hat switch: 0..7 directions, 8+ neutral
+				st.buttons -= {.DPad_Up, .DPad_Down, .DPad_Left, .DPad_Right}
+				switch IOHIDValueGetIntegerValue(value) {
+				case 0:
+					st.buttons += {.DPad_Up}
+				case 1:
+					st.buttons += {.DPad_Up, .DPad_Right}
+				case 2:
+					st.buttons += {.DPad_Right}
+				case 3:
+					st.buttons += {.DPad_Down, .DPad_Right}
+				case 4:
+					st.buttons += {.DPad_Down}
+				case 5:
+					st.buttons += {.DPad_Down, .DPad_Left}
+				case 6:
+					st.buttons += {.DPad_Left}
+				case 7:
+					st.buttons += {.DPad_Up, .DPad_Left}
+				}
+			}
+		case 9:
+			// Button page, usages 1..N in report order
+			down := IOHIDValueGetIntegerValue(value) != 0
+			switch usage {
+			case 1:
+				if down {st.buttons += {.A}}
+			case 2:
+				if down {st.buttons += {.B}}
+			case 3:
+				if down {st.buttons += {.X}}
+			case 4:
+				if down {st.buttons += {.Y}}
+			case 5:
+				if down {st.buttons += {.Left_Shoulder}}
+			case 6:
+				if down {st.buttons += {.Right_Shoulder}}
+			case 7:
+				if down {st.buttons += {.Back}}
+			case 8:
+				if down {st.buttons += {.Start}}
+			case 9:
+				if down {st.buttons += {.Left_Thumb}}
+			case 10:
+				if down {st.buttons += {.Right_Thumb}}
+			case 11:
+				if down {st.buttons += {.Guide}}
+			case 12:
+				digital_lt = down
+			case 13:
+				digital_rt = down
+			}
+		}
+	}
+	if !seen_lt && digital_lt {st.left_trigger = 1}
+	if !seen_rt && digital_rt {st.right_trigger = 1}
+	return st
+}
+
+platform_gamepad_count :: proc() -> int {
+	manager := macos_hid_manager()
+	if manager == nil {return 0}
+	devices := IOHIDManagerCopyDevices(manager)
+	if devices == nil {return 0}
+	defer CFRelease(devices)
+	n := 0
+	for i in 0 ..< int(CFArrayGetCount(devices)) {
+		dev := CFArrayGetValueAtIndex(devices, c.long(i))
+		if dev == nil {continue}
+		if IOHIDDeviceGetPrimaryUsagePage(dev) != 1 {continue}
+		usage := IOHIDDeviceGetPrimaryUsage(dev)
+		if usage == 4 || usage == 5 {n += 1}
+	}
+	return n
+}
+
+platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	device, owned := macos_gamepad_device_at(index)
+	if device == nil {return {}, false}
+	defer CFRelease(owned)
+	return macos_read_gamepad(device), true
+}
+
+@(private = "file")
+mac_low_source: rawptr
+@(private = "file")
+mac_low_level: u64
+@(private = "file")
+mac_low_active: bool
+@(private = "file")
+mac_low_tried: bool
+@(private = "file")
+mac_dispatch_source_get_data: proc "c" (source: rawptr) -> u64
+
+@(private = "file")
+macos_low_memory_handler :: proc "c" (ctx: rawptr) {
+	if mac_dispatch_source_get_data != nil {
+		mac_low_level = mac_dispatch_source_get_data(ctx)
+	}
+}
+
+@(private = "file")
+macos_poll_low_memory :: proc() {
+	if !mac_low_tried {
+		mac_low_tried = true
+		create_src := (proc "c" (
+				type: rawptr,
+				handle: uintptr,
+				mask: u64,
+				queue: rawptr,
+			) -> rawptr)(
+			dlsym(RTLD_DEFAULT, "dispatch_source_create"),
+		)
+		set_handler := (proc "c" (source: rawptr, handler: proc "c" (ctx: rawptr), ctx: rawptr))(
+			dlsym(RTLD_DEFAULT, "dispatch_source_set_event_handler_f"),
+		)
+		mac_dispatch_source_get_data = (proc "c" (source: rawptr) -> u64)(
+			dlsym(RTLD_DEFAULT, "dispatch_source_get_data"),
+		)
+		resume_src := (proc "c" (object: rawptr))(dlsym(RTLD_DEFAULT, "dispatch_resume"))
+		get_main_queue := (proc "c" () -> rawptr)(dlsym(RTLD_DEFAULT, "dispatch_get_main_queue"))
+		type_var := dlsym(RTLD_DEFAULT, "dispatch_source_type_memory_pressure")
+		if create_src == nil ||
+		   set_handler == nil ||
+		   mac_dispatch_source_get_data == nil ||
+		   resume_src == nil ||
+		   get_main_queue == nil ||
+		   type_var == nil {
+			return
+		}
+		// DISPATCH_MEMORYPRESSURE_CRITICAL (0x1) | WARN (0x2)
+		src := create_src((^rawptr)(type_var)^, 0, 0x3, get_main_queue())
+		if src == nil {return}
+		mac_low_source = src
+		set_handler(src, macos_low_memory_handler, src)
+		resume_src(src)
+	}
+	if mac_low_source == nil {return}
+	if mac_low_level & 0x3 != 0 {
+		if !mac_low_active {
+			mac_low_active = true
+			low_memory_callback()
+		}
+	} else {
+		mac_low_active = false
+	}
 }

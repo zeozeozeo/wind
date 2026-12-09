@@ -1,9 +1,9 @@
 package main
 
+import wind "../.."
 import "base:runtime"
 import "core:fmt"
 import "core:time"
-import wind "../.."
 
 GL_COLOR_BUFFER_BIT :: 0x0000_4000
 

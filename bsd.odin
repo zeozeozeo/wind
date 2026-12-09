@@ -426,3 +426,12 @@ platform_get_proc_address_egl :: proc(name: cstring) -> rawptr {
 	debug_report(.Warning, .X11, "EGL is not available on this platform")
 	return nil
 }
+
+// TODO: evdev on openbsd?
+when ODIN_OS != .FreeBSD {
+platform_gamepad_count :: proc() -> int {return 0}
+platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
+	_ = index
+	return {}, false
+}
+}
