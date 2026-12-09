@@ -9,7 +9,7 @@ Cross-platform windowing library for Odin.
 - Wayland on Linux
 - MacOS (Cocoa) (Not fully tested)
 - Android (NativeActivity or GameActivity, can be switched with `WIND_GAME_ACTIVITY`)
-- iOS (UIKit, mostly untested)
+- iOS (UIKit, mostly untested, WIP)
 - WebAssembly
 
 Graphics loaders:
