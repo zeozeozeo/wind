@@ -18,7 +18,7 @@ Graphics loaders:
 - Vulkan on all platforms except WASM
 - OpenGL (GL/EGL/WGL/WebGL) on all platforms
 - WebGPU on all platforms
-- Metal on MacOS
+- Metal on MacOS, iOS
 
 TODO:
 
