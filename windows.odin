@@ -26,6 +26,24 @@ Monitor_Device :: struct {
 	name:     [win.CCHDEVICENAME]u16,
 }
 
+@(private = "file")
+Touch_Track_Win :: struct {
+	id: u32,
+	x, y: i32,
+}
+
+@(private = "file")
+Saved_Display_Mode :: struct {
+	name: [win.CCHDEVICENAME]u16,
+	mode: win.DEVMODEW,
+}
+
+@(private = "file")
+Saved_Gamma :: struct {
+	index: int,
+	ramp:  [3][256]u16,
+}
+
 Platform_Info :: struct {
 	instance:        win.HINSTANCE,
 	class_name:      string,
@@ -42,10 +60,18 @@ Platform_Info :: struct {
 	dnd_build:       bool,
 	dnd_root:        ^Drop_Data,
 	dnd_cur:         ^Drop_Data,
+	per_monitor_dpi: bool,
+	saved_modes:    [dynamic]Saved_Display_Mode,
+	saved_gammas:   [dynamic]Saved_Gamma,
+	register_pointer_proc: RegisterPointerInputMessage_Proc,
+	unregister_pointer_proc: UnregisterPointerInputMessage_Proc,
+	get_pointer_touch_info_proc: GetPointerTouchInfo_Proc,
+	mouse_in_pointer_suppressed: bool,
 }
 
 @(private = "file")
 poll_context: runtime.Context
+poll_context_valid: bool
 
 Window_Src :: struct {
 	window:         win.HWND,
@@ -66,6 +92,17 @@ Window_Src :: struct {
 	old_style:      win.LONG,
 	old_rect:       win.RECT,
 	action_frame:   bool,
+	cursor_visible: bool,
+	opacity:        u8,
+	touches:        [dynamic]Touch_Track_Win,
+	touch_registered: bool,
+	suppress_mouse_up: bool,
+	suppress_seen_down: bool,
+	opacity_set: bool,
+	fullscreen_exclusive: bool,
+	saved_devmode:  win.DEVMODEW,
+	saved_devmode_valid: bool,
+	saved_device: [win.CCHDEVICENAME]u16,
 }
 
 Native_Image :: struct {
@@ -73,6 +110,7 @@ Native_Image :: struct {
 	hdc:    win.HDC,
 	bits:   [^]u8,
 	format: Format,
+	prev:   win.HGDIOBJ,
 }
 
 Surface :: struct {
@@ -93,6 +131,7 @@ GL_Context :: struct {
 	ctx:         win.HGLRC,
 	egl_context: rawptr,
 	format:      i32,
+	pfd:         win.PIXELFORMATDESCRIPTOR,
 }
 
 // ---------------------------------------------------------------------------
@@ -125,12 +164,54 @@ MONITORINFOF_PRIMARY :: 0x0000_0001
 DISPLAY_DEVICE_ACTIVE :: 0x0000_0001
 MAPVK_VK_TO_CHAR :: 2
 
+// SDK layout is 96B; core win.POINTER_INFO is 88B (UINT PerformanceCount).
+TOUCH_MASK_PRESSURE :: 0x0000_0004
+
+POINTER_INFO :: struct {
+	pointerType:            win.POINTER_INPUT_TYPE,
+	pointerId:              win.UINT,
+	frameId:                win.UINT,
+	pointerFlags:           bit_set[win.PointerFlag; win.UINT],
+	sourceDevice:           win.HANDLE,
+	hwndTarget:             win.HWND,
+	ptPixelLocation:        win.POINT,
+	ptHimetricLocation:     win.POINT,
+	ptPixelLocationRaw:     win.POINT,
+	ptHimetricLocationRaw:  win.POINT,
+	dwTime:                 win.DWORD,
+	historyCount:           win.UINT,
+	InputData:              i32,
+	dwKeyStates:            win.DWORD,
+	PerformanceCount:       u64,
+	ButtonChangeType:       win.POINTER_BUTTON_CHANGE_TYPE,
+}
+
+POINTER_TOUCH_INFO :: struct {
+	pointerInfo:  POINTER_INFO,
+	touchFlags:   win.UINT,
+	touchMask:    win.UINT,
+	rcContact:    win.RECT,
+	rcContactRaw: win.RECT,
+	orientation:  win.UINT,
+	pressure:     win.UINT,
+}
+
+#assert(size_of(POINTER_INFO) == 96)
+#assert(size_of(POINTER_TOUCH_INFO) == 144)
+#assert(offset_of(POINTER_TOUCH_INFO, touchMask) == 100)
+#assert(offset_of(POINTER_TOUCH_INFO, pressure) == 140)
+
+RegisterPointerInputMessage_Proc :: proc "system" (hwnd: win.HWND, pointerType: win.POINTER_INPUT_TYPE) -> win.BOOL
+UnregisterPointerInputMessage_Proc :: proc "system" (hwnd: win.HWND, pointerType: win.POINTER_INPUT_TYPE) -> win.BOOL
+GetPointerTouchInfo_Proc :: proc "system" (pointerId: win.UINT, touchInfo: ^POINTER_TOUCH_INFO) -> win.BOOL
+
 foreign import user32_extra "system:User32.lib"
 
 @(default_calling_convention = "system")
 foreign user32_extra {
 	FlashWindowEx :: proc(pfwi: ^FLASHWINFO) -> win.BOOL ---
 	ChangeDisplaySettingsExW :: proc(lpszDeviceName: win.LPCWSTR, lpDevMode: ^win.DEVMODEW, hwnd: win.HWND, dwflags: win.DWORD, lParam: win.LPVOID) -> win.LONG ---
+	AttachThreadInput :: proc(idAttach: win.DWORD, idAttachTo: win.DWORD, fAttach: win.BOOL) -> win.BOOL ---
 }
 
 foreign import gdi32_extra "system:Gdi32.lib"
@@ -139,6 +220,8 @@ foreign import gdi32_extra "system:Gdi32.lib"
 foreign gdi32_extra {
 	GetDeviceGammaRamp :: proc(hdc: win.HDC, lpRamp: win.LPVOID) -> win.BOOL ---
 	SetDeviceGammaRamp :: proc(hdc: win.HDC, lpRamp: win.LPVOID) -> win.BOOL ---
+	CreateDCW :: proc(driver: win.LPCWSTR, device: win.LPCWSTR, init: win.LPCWSTR, devmode: ^win.DEVMODEW) -> win.HDC ---
+	GetPixelFormat :: proc(hdc: win.HDC) -> i32 ---
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +426,7 @@ platform_init_keycodes :: proc() {
 	for i in 0 ..< 256 {info.keycodes[i] = .None}
 	for entry in key_table {info.keycodes[entry.vk] = entry.key}
 
-	for i in int(Key.Space) ..< int(Key.Count) {
+	for i in 0 ..< int(Key.Count) {
 		for y in 0 ..< 256 {
 			if info.keycodes[y] == Key(i) {
 				info.api_keycodes[i] = u32(y)
@@ -414,12 +497,70 @@ create_blank_cursor :: proc() -> win.HCURSOR {
 	return win.CreateCursor(nil, 0, 0, 1, 1, &and_plane[0], &xor_plane[0])
 }
 
+@(private = "file")
+setup_pointer_input :: proc() -> bool {
+	p := &info.platform
+	module := win.GetModuleHandleW(wide("user32.dll"))
+	if module == nil {return false}
+	reg := win.GetProcAddress(module, "RegisterPointerInputMessage")
+	unreg := win.GetProcAddress(module, "UnregisterPointerInputMessage")
+	info_proc := win.GetProcAddress(module, "GetPointerTouchInfo")
+	if reg == nil || info_proc == nil {return false}
+	p.register_pointer_proc = (RegisterPointerInputMessage_Proc)(reg)
+	if unreg != nil {p.unregister_pointer_proc = (UnregisterPointerInputMessage_Proc)(unreg)}
+	p.get_pointer_touch_info_proc = (GetPointerTouchInfo_Proc)(info_proc)
+	// EnableMouseInPointer gives no status; verify via IsMouseInPointerEnabled.
+	win.EnableMouseInPointer(win.FALSE)
+	if enabled_proc := win.GetProcAddress(module, "IsMouseInPointerEnabled");
+	   enabled_proc != nil {
+		is_enabled := (proc "system" () -> win.BOOL)(enabled_proc)
+		p.mouse_in_pointer_suppressed = is_enabled() == false
+	}
+	return true
+}
+
+@(private = "file")
+setup_dpi_awareness :: proc() -> bool {
+	p := &info.platform
+	if win.SetProcessDpiAwarenessContext(win.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != false {
+		p.per_monitor_dpi = true
+		return true
+	}
+	if win.SetProcessDpiAwarenessContext(win.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) != false {
+		p.per_monitor_dpi = true
+		return true
+	}
+	// Dynamic: MinGW libs may lack GetDpiAwarenessContextForProcess.
+	if module := win.GetModuleHandleW(wide("user32.dll")); module != nil {
+		if get_ctx := win.GetProcAddress(module, "GetDpiAwarenessContextForProcess");
+		   get_ctx != nil {
+			getter := (proc "system" (handle: win.HANDLE) -> win.DPI_AWARENESS_CONTEXT)(get_ctx)
+			ctx_awareness := getter(nil)
+			if ctx_awareness == win.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 ||
+			   ctx_awareness == win.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE {
+				p.per_monitor_dpi = true
+				return true
+			}
+		}
+	}
+	awareness: win.PROCESS_DPI_AWARENESS
+	if win.GetProcessDpiAwareness(nil, &awareness) == 0 && awareness == .PROCESS_PER_MONITOR_DPI_AWARE {
+		p.per_monitor_dpi = true
+		return true
+	}
+	_ = win.SetProcessDPIAware()
+	return false
+}
+
 platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	p := &info.platform
 	p.class_name = class_name
 	_ = flags
 
-	_ = win.SetProcessDPIAware()
+	setup_dpi_awareness()
+	if !setup_pointer_input() {
+		debug_report(.Warning, .Platform, "Windows pointer input unavailable; touch events disabled")
+	}
 
 	if WIN_ADVANCED_SMOOTH_RESIZE {
 		_ = win.timeBeginPeriod(1)
@@ -476,6 +617,8 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 platform_deinit :: proc() {
 	p := &info.platform
 
+	restore_saved_display_state()
+
 	if win_low_mem_handle != nil {
 		win.CloseHandle(win_low_mem_handle)
 		win_low_mem_handle = nil
@@ -503,10 +646,22 @@ platform_deinit :: proc() {
 		_ = win.UnregisterClassW(win.LPCWSTR(raw_data(p.class_name_w[:])), p.instance)
 	}
 
-	if p.windows != nil {delete(p.windows)}
+	if p.windows != nil {
+		for _, w in p.windows {
+			if w.src.touches != nil {delete(w.src.touches); w.src.touches = nil}
+		}
+		delete(p.windows)
+		p.windows = nil
+	}
 	if p.custom_mice != nil {delete(p.custom_mice)}
 	if p.monitor_devices != nil {delete(p.monitor_devices)}
 	p.monitor_devices = nil
+	if p.saved_modes != nil {delete(p.saved_modes); p.saved_modes = nil}
+	if p.saved_gammas != nil {delete(p.saved_gammas); p.saved_gammas = nil}
+	p.register_pointer_proc = nil
+	p.unregister_pointer_proc = nil
+	p.get_pointer_touch_info_proc = nil
+	poll_context_valid = false
 }
 
 // ---------------------------------------------------------------------------
@@ -550,8 +705,18 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win_: ^Window)
 	win_.src.hdc = win.GetDC(hwnd)
 	win_.src.x, win_.src.y, win_.src.w, win_.src.h = win_.x, win_.y, win_.w, win_.h
 	win_.src.cursor = win.LoadCursorA(nil, win.IDC_ARROW)
+	win_.src.cursor_visible = true
+	win_.src.opacity = .Translucent in flags ? u8(128) : u8(255)
+	win_.src.touches = nil
+	win_.src.touch_registered = false
 
 	p.windows[hwnd] = win_
+
+	if p.register_pointer_proc != nil {
+		if p.register_pointer_proc(hwnd, .PT_TOUCH) != false {
+			win_.src.touch_registered = true
+		}
+	}
 
 	platform_window_resize(win_, win_.w, win_.h)
 
@@ -559,25 +724,41 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win_: ^Window)
 		win.DragAcceptFiles(hwnd, win.TRUE)
 	}
 
+	if .Translucent in flags {
+		win_apply_layered(win_)
+	}
+
 	return win_
 }
 
 platform_window_close :: proc(win_: ^Window) {
 	p := &info.platform
+	win_touch_cancel_all(win_)
+	if win_.src.touch_registered && p.unregister_pointer_proc != nil {
+		_ = p.unregister_pointer_proc(win_.src.window, .PT_TOUCH)
+		win_.src.touch_registered = false
+	}
+	if win_.src.touches != nil {delete(win_.src.touches); win_.src.touches = nil}
+	if win_.src.fullscreen_exclusive {
+		win_restore_exclusive_mode(win_)
+		win_.src.fullscreen_exclusive = false
+	}
+	if win_.src.window != nil {
+		delete_key(&p.windows, win_.src.window)
+		if win_.src.hdc != nil {_ = win.ReleaseDC(win_.src.window, win_.src.hdc); win_.src.hdc = nil}
+		_ = win.DestroyWindow(win_.src.window)
+	}
+	if win_.src.icon_small != nil {_ = win.DestroyIcon(win_.src.icon_small); win_.src.icon_small = nil}
+	if win_.src.icon_big != nil {_ = win.DestroyIcon(win_.src.icon_big); win_.src.icon_big = nil}
 	if win_.src.gl_context != nil {
 		if win_.src.gl_context.ctx != nil {
-			_ = win.wglMakeCurrent(nil, nil)
+			if win.wglGetCurrentContext() == win_.src.gl_context.ctx {
+				_ = win.wglMakeCurrent(nil, nil)
+			}
 			_ = win.wglDeleteContext(win_.src.gl_context.ctx)
 		}
 		free(win_.src.gl_context)
 		win_.src.gl_context = nil
-	}
-	if win_.src.icon_small != nil {_ = win.DestroyIcon(win_.src.icon_small)}
-	if win_.src.icon_big != nil {_ = win.DestroyIcon(win_.src.icon_big)}
-	if win_.src.hdc != nil {_ = win.ReleaseDC(win_.src.window, win_.src.hdc)}
-	if win_.src.window != nil {
-		delete_key(&p.windows, win_.src.window)
-		_ = win.DestroyWindow(win_.src.window)
 	}
 }
 
@@ -591,7 +772,15 @@ platform_window_hide :: proc(win_: ^Window) {
 }
 
 platform_window_move :: proc(win_: ^Window, x, y: i32) {
-	_ = win.SetWindowPos(win_.src.window, win.HWND_TOP, x, y, 0, 0, win.SWP_NOSIZE)
+	_ = win.SetWindowPos(
+		win_.src.window,
+		nil,
+		x,
+		y,
+		0,
+		0,
+		win.SWP_NOSIZE | win.SWP_NOZORDER | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER,
+	)
 	win_.src.x, win_.src.y = x, y
 }
 
@@ -640,7 +829,6 @@ platform_window_maximize :: proc(win_: ^Window) {
 }
 
 platform_window_minimize :: proc(win_: ^Window) {
-	if platform_window_is_maximized(win_) {return}
 	win_.internal.old_x, win_.internal.old_y = win_.x, win_.y
 	win_.internal.old_w, win_.internal.old_h = win_.w, win_.h
 	_ = win.ShowWindow(win_.src.window, win.SW_MINIMIZE)
@@ -651,15 +839,26 @@ platform_window_restore :: proc(win_: ^Window) {
 }
 
 platform_window_focus :: proc(win_: ^Window) {
-	_ = win.SetForegroundWindow(win_.src.window)
+	_ = win.BringWindowToTop(win_.src.window)
+	if win.SetForegroundWindow(win_.src.window) == false {
+		fg := win.GetForegroundWindow()
+		fg_thread := win.GetWindowThreadProcessId(fg, nil)
+		my_thread := win.GetCurrentThreadId()
+		if fg_thread != 0 && fg_thread != my_thread &&
+		   AttachThreadInput(my_thread, fg_thread, win.TRUE) != false {
+			_ = win.SetForegroundWindow(win_.src.window)
+			_ = AttachThreadInput(my_thread, fg_thread, win.FALSE)
+		}
+	}
 	_ = win.SetFocus(win_.src.window)
 }
 
 platform_window_raise :: proc(win_: ^Window) {
 	_ = win.BringWindowToTop(win_.src.window)
+	insert_after := platform_window_is_floating(win_) ? win.HWND_TOPMOST : win.HWND_TOP
 	_ = win.SetWindowPos(
 		win_.src.window,
-		win.HWND_TOP,
+		insert_after,
 		0,
 		0,
 		0,
@@ -668,20 +867,158 @@ platform_window_raise :: proc(win_: ^Window) {
 	)
 }
 
+@(private = "file")
+find_saved_mode :: proc(name: [^]u16) -> int {
+	p := &info.platform
+	for entry, i in p.saved_modes {
+		match := true
+		for j in 0 ..< len(entry.name) {
+			if entry.name[j] != name[j] {match = false; break}
+			if name[j] == 0 {break}
+		}
+		if match {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+save_display_mode :: proc(name: win.LPCWSTR, dm: ^win.DEVMODEW) {
+	p := &info.platform
+	if name == nil || dm == nil {return}
+	src := ([^]u16)(name)
+	if idx := find_saved_mode(src); idx >= 0 {
+		p.saved_modes[idx].mode = dm^
+		return
+	}
+	entry := Saved_Display_Mode{mode = dm^}
+	for i in 0 ..< len(entry.name) - 1 {
+		entry.name[i] = src[i]
+		if src[i] == 0 {break}
+	}
+	append(&p.saved_modes, entry)
+}
+
+@(private = "file")
+apply_display_mode :: proc(name: win.LPCWSTR, dm: ^win.DEVMODEW) -> bool {
+	if name == nil || dm == nil {return false}
+	if ChangeDisplaySettingsExW(name, dm, nil, CDS_TEST, nil) != DISP_CHANGE_SUCCESSFUL {return false}
+	return ChangeDisplaySettingsExW(name, dm, nil, 0, nil) == DISP_CHANGE_SUCCESSFUL
+}
+
+@(private = "file")
+win_restore_exclusive_mode :: proc(win_: ^Window) {
+	if !win_.src.saved_devmode_valid {return}
+	win_.src.saved_devmode_valid = false
+	name := win.LPCWSTR(rawptr(raw_data(win_.src.saved_device[:])))
+	saved := win_.src.saved_devmode
+	if win_.src.saved_device[0] != 0 {
+		_ = apply_display_mode(name, &saved)
+		platform_poll_monitors()
+		still_used := false
+		for w := info.root; w != nil; w = w.next {
+			if w != win_ && w.src.fullscreen_exclusive &&
+			   w.src.saved_device == win_.src.saved_device {
+				still_used = true
+				break
+			}
+		}
+		if !still_used {
+			if idx := find_saved_mode(raw_data(win_.src.saved_device[:])); idx >= 0 {
+				ordered_remove(&info.platform.saved_modes, idx)
+			}
+		}
+	}
+}
+
+@(private = "file")
+win_enter_exclusive_mode :: proc(win_: ^Window, mon: ^Monitor) -> bool {
+	name := monitor_device_name(mon)
+	if name == nil || mon == nil {
+		debug_report(.Warning, .Platform, "exclusive fullscreen: no monitor device")
+		return false
+	}
+	dm: win.DEVMODEW
+	dm.dmSize = u16(size_of(win.DEVMODEW))
+	if win.EnumDisplaySettingsW(name, win.ENUM_CURRENT_SETTINGS, &dm) == false {
+		debug_report(.Warning, .Platform, "exclusive fullscreen: cannot read current mode")
+		return false
+	}
+	win_.src.saved_devmode = dm
+	for i in 0 ..< len(win_.src.saved_device) - 1 {
+		win_.src.saved_device[i] = ([^]u16)(name)[i]
+		if win_.src.saved_device[i] == 0 {break}
+	}
+	save_display_mode(name, &dm)
+
+	target := dm
+	target.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL
+	if mon.mode.w > 0 {target.dmPelsWidth = win.DWORD(mon.mode.w)}
+	if mon.mode.h > 0 {target.dmPelsHeight = win.DWORD(mon.mode.h)}
+	target.dmBitsPerPel = 32
+	if mon.mode.refresh_rate > 0 {
+		target.dmFields |= DM_DISPLAYFREQUENCY
+		target.dmDisplayFrequency = win.DWORD(mon.mode.refresh_rate)
+	}
+	if !apply_display_mode(name, &target) {
+		debug_report(.Warning, .Platform, "exclusive fullscreen: display mode change failed")
+		return false
+	}
+	win_.src.saved_devmode_valid = true
+	platform_poll_monitors()
+	return true
+}
+
 platform_window_set_fullscreen :: proc(win_: ^Window, fullscreen: bool) {
 	if fullscreen {
-		if win_.src.fullscreen {return}
+		exclusive := .Fullscreen_Exclusive in win_.internal.flags
+		if win_.src.fullscreen {
+			if exclusive == win_.src.fullscreen_exclusive {return}
+			if exclusive {
+				mon := platform_window_get_monitor(win_)
+				if win_enter_exclusive_mode(win_, mon) {
+					win_.src.fullscreen_exclusive = true
+					mon2 := platform_window_get_monitor(win_)
+					if mon2 != nil {
+						fl := win.UINT(win.SWP_FRAMECHANGED)
+						if win.IsWindowVisible(win_.src.window) != false {fl |= win.SWP_SHOWWINDOW}
+						_ = win.SetWindowPos(
+							win_.src.window, win.HWND_TOP, mon2.x, mon2.y, mon2.mode.w, mon2.mode.h,
+							fl,
+						)
+					}
+				}
+			} else {
+				win_restore_exclusive_mode(win_)
+				win_.src.fullscreen_exclusive = false
+				mon := platform_window_get_monitor(win_)
+				if mon != nil {
+					fl := win.UINT(win.SWP_FRAMECHANGED)
+					if win.IsWindowVisible(win_.src.window) != false {fl |= win.SWP_SHOWWINDOW}
+					_ = win.SetWindowPos(
+						win_.src.window, win.HWND_TOP, mon.x, mon.y, mon.mode.w, mon.mode.h, fl,
+					)
+				}
+			}
+			return
+		}
+		was_visible := win.IsWindowVisible(win_.src.window) != false
 		win_.src.fullscreen = true
 		win_.src.old_style = win.GetWindowLongW(win_.src.window, win.GWL_STYLE)
 		_ = win.GetWindowRect(win_.src.window, &win_.src.old_rect)
 
-		_ = win.SetWindowLongW(
-			win_.src.window,
-			win.GWL_STYLE,
-			style_long(win.WS_POPUP | win.WS_VISIBLE),
-		)
-
 		mon := platform_window_get_monitor(win_)
+		win_.src.fullscreen_exclusive = false
+		if exclusive && mon != nil {
+			if win_enter_exclusive_mode(win_, mon) {
+				win_.src.fullscreen_exclusive = true
+			}
+			mon = platform_window_get_monitor(win_)
+		}
+
+		style := win.DWORD(win.WS_POPUP)
+		if was_visible {style |= win.WS_VISIBLE}
+		_ = win.SetWindowLongW(win_.src.window, win.GWL_STYLE, style_long(u32(style)))
+
 		x, y, w, h: i32
 		if mon != nil {
 			x, y, w, h = mon.x, mon.y, mon.mode.w, mon.mode.h
@@ -690,19 +1027,20 @@ platform_window_set_fullscreen :: proc(win_: ^Window, fullscreen: bool) {
 			w = i32(win.GetSystemMetrics(win.SM_CXSCREEN))
 			h = i32(win.GetSystemMetrics(win.SM_CYSCREEN))
 		}
-		_ = win.SetWindowPos(
-			win_.src.window,
-			win.HWND_TOP,
-			x,
-			y,
-			w,
-			h,
-			win.SWP_FRAMECHANGED | win.SWP_SHOWWINDOW,
-		)
+		flags := win.UINT(win.SWP_FRAMECHANGED)
+		if was_visible {flags |= win.SWP_SHOWWINDOW}
+		_ = win.SetWindowPos(win_.src.window, win.HWND_TOP, x, y, w, h, flags)
 	} else {
 		if !win_.src.fullscreen {return}
 		win_.src.fullscreen = false
+		if win_.src.fullscreen_exclusive {
+			win_restore_exclusive_mode(win_)
+			win_.src.fullscreen_exclusive = false
+		}
+		was_visible := (u32(win_.src.old_style) & win.WS_VISIBLE) != 0
 		_ = win.SetWindowLongW(win_.src.window, win.GWL_STYLE, win_.src.old_style)
+		flags := win.UINT(win.SWP_FRAMECHANGED)
+		if was_visible {flags |= win.SWP_SHOWWINDOW}
 		_ = win.SetWindowPos(
 			win_.src.window,
 			win.HWND_TOP,
@@ -710,7 +1048,7 @@ platform_window_set_fullscreen :: proc(win_: ^Window, fullscreen: bool) {
 			win_.src.old_rect.top,
 			win_.src.old_rect.right - win_.src.old_rect.left,
 			win_.src.old_rect.bottom - win_.src.old_rect.top,
-			win.SWP_FRAMECHANGED | win.SWP_SHOWWINDOW,
+			flags,
 		)
 	}
 }
@@ -723,40 +1061,59 @@ platform_window_set_floating :: proc(win_: ^Window, floating: bool) {
 		0,
 		0,
 		0,
-		win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_SHOWWINDOW,
+		win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOACTIVATE,
 	)
 }
 
-platform_window_set_opacity :: proc(win_: ^Window, opacity: u8) {
+@(private = "file")
+win_apply_layered :: proc(win_: ^Window) {
+	layered := win_.src.opacity < 255 || win_.src.passthrough || .Translucent in win_.internal.flags
 	ex := win.GetWindowLongW(win_.src.window, win.GWL_EXSTYLE)
-	_ = win.SetWindowLongW(win_.src.window, win.GWL_EXSTYLE, ex | win.LONG(win.WS_EX_LAYERED))
-	_ = win.SetLayeredWindowAttributes(win_.src.window, 0, win.BYTE(opacity), win.LWA_ALPHA)
+	if layered {
+		ex |= win.LONG(win.WS_EX_LAYERED)
+	} else {
+		ex &~= win.LONG(win.WS_EX_LAYERED)
+	}
+	_ = win.SetWindowLongW(win_.src.window, win.GWL_EXSTYLE, ex)
+	if layered {
+		_ = win.SetLayeredWindowAttributes(win_.src.window, 0, win.BYTE(win_.src.opacity), win.LWA_ALPHA)
+	}
+}
+
+platform_window_set_opacity :: proc(win_: ^Window, opacity: u8) {
+	win_.src.opacity = opacity
+	win_.src.opacity_set = true
+	win_apply_layered(win_)
 }
 
 platform_window_set_border :: proc(win_: ^Window, border: bool) {
+	cw, ch := win_.w, win_.h
+	origin := win.POINT{0, 0}
+	_ = win.ClientToScreen(win_.src.window, &origin)
+
 	style := win.GetWindowLongW(win_.src.window, win.GWL_STYLE)
 	if border {
 		style |= win.LONG(win.WS_OVERLAPPEDWINDOW)
 		if .NoResize in win_.internal.flags {
-			style &~= win.LONG(win.WS_MAXIMIZEBOX)
+			style &~= win.LONG(win.WS_MAXIMIZEBOX | win.WS_THICKFRAME)
 		}
 	} else {
 		style &~= win.LONG(win.WS_OVERLAPPEDWINDOW)
 		style |= style_long(win.WS_POPUP)
 	}
 	_ = win.SetWindowLongW(win_.src.window, win.GWL_STYLE, style)
+
+	rect := win.RECT{left = 0, top = 0, right = cw, bottom = ch}
+	ex_style := win.DWORD(win.GetWindowLongW(win_.src.window, win.GWL_EXSTYLE))
+	win.AdjustWindowRectEx(&rect, win.DWORD(style), win.FALSE, ex_style)
 	_ = win.SetWindowPos(
 		win_.src.window,
-		win.HWND_TOP,
-		0,
-		0,
-		0,
-		0,
-		win.SWP_FRAMECHANGED |
-		win.SWP_NOACTIVATE |
-		win.SWP_NOZORDER |
-		win.SWP_NOMOVE |
-		win.SWP_NOSIZE,
+		nil,
+		origin.x + rect.left,
+		origin.y + rect.top,
+		rect.right - rect.left,
+		rect.bottom - rect.top,
+		win.SWP_FRAMECHANGED | win.SWP_NOACTIVATE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER,
 	)
 }
 
@@ -769,41 +1126,45 @@ platform_window_set_dnd :: proc(win_: ^Window, allow: bool) {
 }
 
 platform_window_set_mouse_passthrough :: proc(win_: ^Window, passthrough: bool) {
+	win_.src.passthrough = passthrough
 	ex := win.GetWindowLongW(win_.src.window, win.GWL_EXSTYLE)
 	if passthrough {
-		ex |= win.LONG(win.WS_EX_TRANSPARENT | win.WS_EX_LAYERED)
+		ex |= win.LONG(win.WS_EX_TRANSPARENT)
 	} else {
 		ex &~= win.LONG(win.WS_EX_TRANSPARENT)
-		if win_.src.passthrough {
-			ex &~= win.LONG(win.WS_EX_LAYERED)
-		}
 	}
-	win_.src.passthrough = passthrough
 	_ = win.SetWindowLongW(win_.src.window, win.GWL_EXSTYLE, ex)
-	if passthrough {
-		_ = win.SetLayeredWindowAttributes(win_.src.window, 0, 255, win.LWA_ALPHA)
-	}
+	win_apply_layered(win_)
 }
 
 @(private = "file")
 load_handle_image :: proc(data: []u8, w, h: i32, format: Format, icon: bool) -> win.HANDLE {
 	if data == nil || w <= 0 || h <= 0 {return nil}
+	if i64(w) * i64(h) > 1 << 28 {return nil}
 
 	dc := win.GetDC(nil)
 	defer _ = win.ReleaseDC(nil, dc)
 
-	bi: win.BITMAPINFO
-	bi.bmiHeader.biSize = u32(size_of(win.BITMAPINFOHEADER))
-	bi.bmiHeader.biWidth = w
-	bi.bmiHeader.biHeight = -h
-	bi.bmiHeader.biPlanes = 1
-	bi.bmiHeader.biBitCount = 32
-	bi.bmiHeader.biCompression = win.BI_RGB
+	bi := win.BITMAPV5HEADER {
+		bV5Size        = u32(size_of(win.BITMAPV5HEADER)),
+		bV5Width       = w,
+		bV5Height      = -h,
+		bV5Planes      = 1,
+		bV5BitCount    = 32,
+		bV5Compression = win.BI_RGB,
+		bV5RedMask     = 0x00FF0000,
+		bV5GreenMask   = 0x0000FF00,
+		bV5BlueMask    = 0x000000FF,
+		bV5AlphaMask   = 0xFF000000,
+	}
 
 	target: win.LPVOID
-	color := win.CreateDIBSection(dc, &bi, win.DIB_RGB_COLORS, &target, nil, 0)
-	if color == nil {return nil}
-	copy_image_data((([^]u8)(target))[:w * h * 4], w, h, .BGRA8, data, format, nil)
+	color := win.CreateDIBSection(dc, (^win.BITMAPINFO)(&bi), win.DIB_RGB_COLORS, &target, nil, 0)
+	if color == nil || target == nil {
+		if color != nil {_ = win.DeleteObject(win.HGDIOBJ(color))}
+		return nil
+	}
+	copy_image_data((([^]u8)(target))[:int(i64(w) * i64(h) * 4)], w, h, .BGRA8, data, format, nil)
 
 	mask := win.CreateBitmap(w, h, 1, 1, nil)
 
@@ -850,9 +1211,24 @@ platform_window_set_icon_ex :: proc(
 	}
 	if w <= 0 || h <= 0 {return false}
 
+	new_small: win.HICON
+	new_big: win.HICON
+	if .Window in type {
+		handle_small := load_handle_image(data, w, h, format, true)
+		if handle_small == nil {return false}
+		new_small = win.HICON(handle_small)
+	}
+	if .Taskbar in type {
+		handle_big := load_handle_image(data, w, h, format, true)
+		if handle_big == nil {
+			if new_small != nil {_ = win.DestroyIcon(new_small)}
+			return false
+		}
+		new_big = win.HICON(handle_big)
+	}
 	if .Window in type {
 		if win_.src.icon_small != nil {_ = win.DestroyIcon(win_.src.icon_small)}
-		win_.src.icon_small = win.HICON(load_handle_image(data, w, h, format, true))
+		win_.src.icon_small = new_small
 		_ = win.SendMessageW(
 			win_.src.window,
 			win.WM_SETICON,
@@ -862,7 +1238,7 @@ platform_window_set_icon_ex :: proc(
 	}
 	if .Taskbar in type {
 		if win_.src.icon_big != nil {_ = win.DestroyIcon(win_.src.icon_big)}
-		win_.src.icon_big = win.HICON(load_handle_image(data, w, h, format, true))
+		win_.src.icon_big = new_big
 		_ = win.SendMessageW(
 			win_.src.window,
 			win.WM_SETICON,
@@ -877,8 +1253,9 @@ platform_window_set_cursor :: proc(win_: ^Window, mouse: ^Cursor) -> bool {
 	if mouse == nil {return false}
 	cursor := win.HCURSOR(rawptr(mouse^))
 	win_.src.cursor = cursor
-	_ = win.SetClassLongPtrW(win_.src.window, win.GCLP_HCURSOR, win.LONG_PTR(uintptr(cursor)))
-	_ = win.SetCursor(cursor)
+	if win_.src.cursor_visible {
+		_ = win.SetCursor(cursor)
+	}
 	return true
 }
 
@@ -913,14 +1290,16 @@ platform_free_cursor :: proc(mouse: ^Cursor) {
 }
 
 platform_window_move_cursor :: proc(win_: ^Window, x, y: i32) {
-	win_.internal.last_mouse_x = x - win_.x
-	win_.internal.last_mouse_y = y - win_.y
-	_ = win.SetCursorPos(x, y)
+	win_.internal.last_mouse_x = x
+	win_.internal.last_mouse_y = y
+	pt := win.POINT{x, y}
+	_ = win.ClientToScreen(win_.src.window, &pt)
+	_ = win.SetCursorPos(pt.x, pt.y)
 }
 
 platform_window_set_cursor_visible :: proc(win_: ^Window, show: bool) {
+	win_.src.cursor_visible = show
 	cursor := show ? win_.src.cursor : info.platform.hidden_cursor
-	_ = win.SetClassLongPtrW(win_.src.window, win.GCLP_HCURSOR, win.LONG_PTR(uintptr(cursor)))
 	_ = win.SetCursor(cursor)
 }
 
@@ -1043,6 +1422,8 @@ close_all_windows :: proc() {
 }
 
 platform_poll_events :: proc() {
+	poll_context = context
+	poll_context_valid = true
 	reset_prev_state()
 	msg: win.MSG
 	for win.PeekMessageW(&msg, nil, 0, 0, win.PM_REMOVE) != false {
@@ -1092,6 +1473,32 @@ key_from_vk :: proc(vk: win.WPARAM, lparam: win.LPARAM) -> Key {
 		return (win.MapVirtualKeyW(win.UINT(vk), win.MAPVK_VK_TO_VSC) == 0x36) ? .ShiftR : .ShiftL
 	case win.VK_MENU:
 		return extended ? .AltR : .AltL
+	case win.VK_RETURN:
+		return extended ? .PadReturn : .Return
+	}
+	if !extended {
+		switch vk {
+		case win.VK_INSERT:
+			return .Pad0
+		case win.VK_HOME:
+			return .Pad7
+		case win.VK_PRIOR:
+			return .Pad9
+		case win.VK_DELETE:
+			return .PadPeriod
+		case win.VK_END:
+			return .Pad1
+		case win.VK_NEXT:
+			return .Pad3
+		case win.VK_LEFT:
+			return .Pad4
+		case win.VK_UP:
+			return .Pad8
+		case win.VK_RIGHT:
+			return .Pad6
+		case win.VK_DOWN:
+			return .Pad2
+		}
 	}
 	return key_from_api(u32(vk))
 }
@@ -1104,22 +1511,167 @@ handle_key :: proc(
 	lparam: win.LPARAM,
 ) -> win.LRESULT {
 	down := msg == win.WM_KEYDOWN || msg == win.WM_SYSKEYDOWN
-	if down &&
-	   .Key_Pressed not_in
-		   win_.internal.enabled_events {return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)}
-	if !down &&
-	   .Key_Released not_in
-		   win_.internal.enabled_events {return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)}
-
 	update_mods(win_)
 	key := key_from_vk(wparam, lparam)
-	repeat := down && is_key_down(key)
-	key_callback(win_, key, win_.internal.mod, repeat, down)
+	if key != .None {
+		repeat := down && ((u32(lparam >> 30) & 1) != 0 || is_key_down(key))
+		key_callback(win_, key, win_.internal.mod, repeat, down)
+	}
+	if msg == win.WM_SYSKEYDOWN || msg == win.WM_SYSKEYUP {
+		return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
+	}
 	return 0
 }
 
 @(private = "file")
+win_release_mouse_buttons :: proc(win_: ^Window) {
+	for b in Mouse_Button {
+		if b == .Count {break}
+		if is_mouse_down(b) {mouse_button_callback(win_, b, false)}
+	}
+}
+
+@(private = "file")
+win_touch_find :: proc(win_: ^Window, id: u32) -> int {
+	for t, i in win_.src.touches {
+		if t.id == id {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+win_touch_cancel_all :: proc(win_: ^Window) {
+	if win_ == nil || len(win_.src.touches) == 0 {return}
+	tracks := win_.src.touches
+	win_.src.touches = nil
+	for t in tracks {
+		touch_callback(win_, t.id, t.x, t.y, 0, .Cancel)
+	}
+	delete(tracks)
+	win_touch_end_maybe_clear_suppress(win_)
+}
+
+@(private = "file")
+win_touch_end_maybe_clear_suppress :: proc(win_: ^Window) {
+	if len(win_.src.touches) > 0 {return}
+	win_.src.suppress_mouse_up = win_.src.suppress_seen_down
+	win_.src.suppress_seen_down = false
+}
+
+@(private = "file")
+win_touch_cancel_one :: proc(win_: ^Window, id: u32, x, y: i32, use_stored: bool) {
+	idx := win_touch_find(win_, id)
+	if idx < 0 {return}
+	t := win_.src.touches[idx]
+	ordered_remove(&win_.src.touches, idx)
+	cx, cy := x, y
+	if use_stored {cx, cy = t.x, t.y}
+	touch_callback(win_, id, cx, cy, 0, .Cancel)
+	win_touch_end_maybe_clear_suppress(win_)
+}
+
+@(private = "file")
+handle_pointer_input :: proc(
+	win_: ^Window,
+	msg: win.UINT,
+	wparam: win.WPARAM,
+	lparam: win.LPARAM,
+) -> win.LRESULT {
+	p := &info.platform
+	id := u32(wparam)
+
+	ti := POINTER_TOUCH_INFO{}
+	have_touch := false
+	if p.get_pointer_touch_info_proc != nil {
+		have_touch = p.get_pointer_touch_info_proc(win.UINT(id), &ti) != false
+	}
+	info_pt := POINTER_INFO{}
+	have_info := false
+	if have_touch {
+		info_pt = ti.pointerInfo
+		have_info = true
+	} else if win.GetPointerInfo(win.UINT(id), (^win.POINTER_INFO)(rawptr(&info_pt))) != false {
+		have_info = true
+	}
+
+	if !have_info && msg == win.WM_POINTERDOWN {
+		return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
+	}
+
+	pt := win.POINT{0, 0}
+	if have_info {
+		pt = info_pt.ptPixelLocation
+		_ = win.ScreenToClient(win_.src.window, &pt)
+		if info_pt.pointerType != .PT_TOUCH {
+			return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
+		}
+	}
+	canceled := have_info && .canceled in info_pt.pointerFlags
+	pressure: f32 = 1
+	if have_touch && (ti.touchMask & TOUCH_MASK_PRESSURE) != 0 {
+		pressure = clamp(f32(ti.pressure) / 1024, 0, 1)
+	}
+
+	switch msg {
+	case win.WM_POINTERDOWN:
+		if canceled {
+			win_touch_cancel_one(win_, id, pt.x, pt.y, !have_info)
+			break
+		}
+		if idx := win_touch_find(win_, id); idx >= 0 {
+			win_.src.touches[idx].x, win_.src.touches[idx].y = pt.x, pt.y
+		} else {
+			append(&win_.src.touches, Touch_Track_Win{id = id, x = pt.x, y = pt.y})
+		}
+		if !p.mouse_in_pointer_suppressed {
+			win_.src.suppress_mouse_up = true
+		}
+		touch_callback(win_, id, pt.x, pt.y, pressure, .Down)
+	case win.WM_POINTERUPDATE:
+		idx := win_touch_find(win_, id)
+		if idx < 0 {break}
+		if canceled {
+			win_touch_cancel_one(win_, id, pt.x, pt.y, !have_info)
+		} else if have_info && .in_contact in info_pt.pointerFlags {
+			win_.src.touches[idx].x, win_.src.touches[idx].y = pt.x, pt.y
+			touch_callback(win_, id, pt.x, pt.y, pressure, .Move)
+		}
+	case win.WM_POINTERUP:
+		idx := win_touch_find(win_, id)
+		if idx < 0 {break}
+		stored := win_.src.touches[idx]
+		ordered_remove(&win_.src.touches, idx)
+		fx, fy := pt.x, pt.y
+		if !have_info {fx, fy = stored.x, stored.y}
+		win_touch_end_maybe_clear_suppress(win_)
+		if canceled {
+			touch_callback(win_, id, fx, fy, 0, .Cancel)
+		} else {
+			touch_callback(win_, id, fx, fy, 0, .Up)
+		}
+	case win.WM_POINTERCAPTURECHANGED:
+		win_touch_cancel_one(win_, id, pt.x, pt.y, !have_info)
+	}
+	return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
+}
+
+@(private = "file")
 handle_mouse_button :: proc(win_: ^Window, button: Mouse_Button, down: bool) -> win.LRESULT {
+	if len(win_.src.touches) > 0 {
+		if down && !info.platform.mouse_in_pointer_suppressed {
+			win_.src.suppress_seen_down = true
+			win_.src.suppress_mouse_up = true
+		}
+		return 0
+	}
+	if down {
+		win_.src.suppress_mouse_up = false
+		win_.src.suppress_seen_down = false
+	} else if win_.src.suppress_mouse_up {
+		win_.src.suppress_mouse_up = false
+		win_.src.suppress_seen_down = false
+		return 0
+	}
 	if down {
 		_ = win.SetCapture(win_.src.window)
 		mouse_button_callback(win_, button, true)
@@ -1164,27 +1716,39 @@ handle_drop_files :: proc(win_: ^Window, wparam: win.WPARAM) {
 }
 
 @(private = "file")
-handle_raw_input :: proc(win_: ^Window, lparam: win.LPARAM) -> win.LRESULT {
-	if !win_.internal.raw_mouse &&
-	   !info.raw_mouse {return win.DefWindowProcW(win_.src.window, win.WM_INPUT, 0, lparam)}
-
-	raw: win.RAWINPUT
-	size := win.UINT(size_of(win.RAWINPUT))
-	if win.GetRawInputData(
-		   win.HRAWINPUT(lparam),
-		   win.RID_INPUT,
-		   &raw,
-		   &size,
-		   u32(size_of(win.RAWINPUTHEADER)),
-	   ) ==
-	   0 {
-		return 0
+handle_raw_input :: proc(win_: ^Window, wparam: win.WPARAM, lparam: win.LPARAM) -> win.LRESULT {
+	if !win_.internal.raw_mouse && !info.raw_mouse {
+		return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)
 	}
-	if raw.header.dwType != win.RIM_TYPEMOUSE {return 0}
+
+	raw_storage: win.RAWINPUT
+	size := win.UINT(size_of(win.RAWINPUT))
+	got := win.GetRawInputData(
+		win.HRAWINPUT(lparam),
+		win.RID_INPUT,
+		&raw_storage,
+		&size,
+		u32(size_of(win.RAWINPUTHEADER)),
+	)
+	if got == ~win.UINT(0) {
+		if size == 0 || size > 1 << 20 {return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)}
+		buf := make([]u8, int(size), context.temp_allocator)
+		got = win.GetRawInputData(
+			win.HRAWINPUT(lparam),
+			win.RID_INPUT,
+			raw_data(buf),
+			&size,
+			u32(size_of(win.RAWINPUTHEADER)),
+		)
+		if got == ~win.UINT(0) {return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)}
+		copy(([^]u8)(&raw_storage)[:min(int(size), size_of(win.RAWINPUT))], buf[:min(int(size), size_of(win.RAWINPUT))])
+	}
+	raw := raw_storage
+	if raw.header.dwType != win.RIM_TYPEMOUSE {return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)}
 
 	dx := raw.data.mouse.lLastX
 	dy := raw.data.mouse.lLastY
-	if dx == 0 && dy == 0 {return 0}
+	if dx == 0 && dy == 0 {return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)}
 
 	if (raw.data.mouse.usFlags & win.MOUSE_MOVE_ABSOLUTE) != 0 {
 		pos: win.POINT
@@ -1203,9 +1767,11 @@ handle_raw_input :: proc(win_: ^Window, lparam: win.LPARAM) -> win.LRESULT {
 		_ = win.ScreenToClient(win_.src.window, &pos)
 		dx = pos.x - win_.internal.last_mouse_x
 		dy = pos.y - win_.internal.last_mouse_y
+		win_.internal.last_mouse_x = pos.x
+		win_.internal.last_mouse_y = pos.y
 	}
 	raw_motion_callback(win_, f32(dx), f32(dy))
-	return 0
+	return win.DefWindowProcW(win_.src.window, win.WM_INPUT, wparam, lparam)
 }
 
 wnd_proc :: proc "system" (
@@ -1214,12 +1780,12 @@ wnd_proc :: proc "system" (
 	wparam: win.WPARAM,
 	lparam: win.LPARAM,
 ) -> win.LRESULT {
-	context = runtime.default_context()
-	if hwnd == info.platform.helper_window {
-		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
-	}
+	context = poll_context_valid ? poll_context : runtime.default_context()
 	if msg == win.WM_DISPLAYCHANGE {
 		platform_poll_monitors()
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+	}
+	if hwnd == info.platform.helper_window {
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 	}
 
@@ -1233,9 +1799,29 @@ wnd_proc :: proc "system" (
 		window_close_callback(win_)
 		return 0
 
+	case win.WM_DESTROY:
+		win_touch_cancel_all(win_)
+		delete_key(&info.platform.windows, hwnd)
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+	case win.WM_ERASEBKGND:
+		return 1
+
+	case win.WM_SETTINGCHANGE:
+		platform_poll_monitors()
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+	case win.WM_CANCELMODE:
+		win_release_mouse_buttons(win_)
+		win_touch_cancel_all(win_)
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+
 	case win.WM_ACTIVATE:
 		in_focus := (u32(wparam) & 0xffff) != win.WA_INACTIVE
-		window_focus_callback(win_, in_focus)
+		if !in_focus {win_release_mouse_buttons(win_)}
+		if in_focus != win_.internal.in_focus {
+			window_focus_callback(win_, in_focus)
+		}
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_MOVE:
@@ -1258,10 +1844,23 @@ wnd_proc :: proc "system" (
 	case win.WM_DPICHANGED:
 		sx := f32(u32(wparam) & 0xffff) / 96
 		sy := f32(u32(wparam) >> 16) / 96
+		platform_poll_monitors()
 		scale_updated_callback(win_, sx, sy)
+		if suggested := (^win.RECT)(rawptr(uintptr(lparam))); suggested != nil {
+			_ = win.SetWindowPos(
+				hwnd,
+				nil,
+				suggested.left,
+				suggested.top,
+				suggested.right - suggested.left,
+				suggested.bottom - suggested.top,
+				win.SWP_NOZORDER | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER,
+			)
+		}
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_GETMINMAXINFO:
+		_ = win.DefWindowProcW(hwnd, msg, wparam, lparam)
 		mmi := (^win.MINMAXINFO)(rawptr(uintptr(lparam)))
 		style := win.DWORD(win.GetWindowLongW(hwnd, win.GWL_STYLE))
 		ex_style := win.DWORD(win.GetWindowLongW(hwnd, win.GWL_EXSTYLE))
@@ -1276,18 +1875,17 @@ wnd_proc :: proc "system" (
 		mmi.ptMinTrackSize.x = min_rect.right - min_rect.left
 		mmi.ptMinTrackSize.y = min_rect.bottom - min_rect.top
 
-		if win_.src.max_w != 0 || win_.src.max_h != 0 {
-			max_rect := win.RECT {
-				left   = 0,
-				top    = 0,
-				right  = win_.src.max_w,
-				bottom = win_.src.max_h,
-			}
+		if win_.src.max_w != 0 {
+			max_rect := win.RECT{left = 0, top = 0, right = win_.src.max_w, bottom = win_.src.max_h}
 			win.AdjustWindowRectEx(&max_rect, style, win.FALSE, ex_style)
 			mmi.ptMaxTrackSize.x = max_rect.right - max_rect.left
+		}
+		if win_.src.max_h != 0 {
+			max_rect := win.RECT{left = 0, top = 0, right = win_.src.max_w, bottom = win_.src.max_h}
+			win.AdjustWindowRectEx(&max_rect, style, win.FALSE, ex_style)
 			mmi.ptMaxTrackSize.y = max_rect.bottom - max_rect.top
 		}
-		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+		return 1
 
 	case win.WM_SIZING:
 		if win_.src.aspect_w == 0 || win_.src.aspect_h == 0 {
@@ -1318,27 +1916,26 @@ wnd_proc :: proc "system" (
 		return 1
 
 	case win.WM_PAINT:
-		rect: win.RECT
-		if win.GetUpdateRect(hwnd, &rect, win.FALSE) != false {
-			window_refresh_callback(
-				win_,
-				rect.left,
-				rect.top,
-				rect.right - rect.left,
-				rect.bottom - rect.top,
-			)
-		} else {
-			ps: win.PAINTSTRUCT
-			_ = win.BeginPaint(hwnd, &ps)
-			window_refresh_callback(win_, 0, 0, win_.w, win_.h)
-			_ = win.EndPaint(hwnd, &ps)
-		}
-		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+		ps: win.PAINTSTRUCT
+		if win.BeginPaint(hwnd, &ps) == nil {return 0}
+		window_refresh_callback(
+			win_,
+			ps.rcPaint.left,
+			ps.rcPaint.top,
+			ps.rcPaint.right - ps.rcPaint.left,
+			ps.rcPaint.bottom - ps.rcPaint.top,
+		)
+		_ = win.EndPaint(hwnd, &ps)
+		return 0
 
 	case win.WM_KEYDOWN, win.WM_KEYUP, win.WM_SYSKEYDOWN, win.WM_SYSKEYUP:
 		return handle_key(win_, msg, wparam, lparam)
 
-	case win.WM_CHAR, win.WM_SYSCHAR:
+	case win.WM_SYSCHAR:
+		// Caveat: some AltGr layouts arrive as WM_SYSCHAR, those chars are lost.
+		return 0
+
+	case win.WM_CHAR:
 		if wparam >= 0xd800 && wparam <= 0xdbff {
 			win_.src.high_surrogate = win.WCHAR(wparam)
 		} else {
@@ -1353,7 +1950,9 @@ wnd_proc :: proc "system" (
 				codepoint = u32(win.WCHAR(wparam))
 			}
 			win_.src.high_surrogate = 0
-			key_char_callback(win_, codepoint)
+			if codepoint != 0 {
+				key_char_callback(win_, codepoint)
+			}
 		}
 		return 0
 
@@ -1363,6 +1962,7 @@ wnd_proc :: proc "system" (
 		return 0
 
 	case win.WM_MOUSEMOVE:
+		if len(win_.src.touches) > 0 {return 0}
 		x := i32(win.GET_X_LPARAM(lparam))
 		y := i32(win.GET_Y_LPARAM(lparam))
 		if !win_.internal.mouse_inside {
@@ -1414,11 +2014,14 @@ wnd_proc :: proc "system" (
 
 	case win.WM_MOUSEHWHEEL:
 		delta := win.GET_WHEEL_DELTA_WPARAM(wparam)
-		mouse_scroll_callback(win_, -f32(delta) / f32(win.WHEEL_DELTA), 0)
+		mouse_scroll_callback(win_, f32(delta) / f32(win.WHEEL_DELTA), 0)
 		return 0
 
+	case win.WM_POINTERDOWN, win.WM_POINTERUPDATE, win.WM_POINTERUP, win.WM_POINTERCAPTURECHANGED:
+		return handle_pointer_input(win_, msg, wparam, lparam)
+
 	case win.WM_INPUT:
-		return handle_raw_input(win_, lparam)
+		return handle_raw_input(win_, wparam, lparam)
 
 	case win.WM_DROPFILES:
 		handle_drop_files(win_, wparam)
@@ -1426,15 +2029,21 @@ wnd_proc :: proc "system" (
 
 	case win.WM_SETCURSOR:
 		if win.LOWORD(u32(lparam)) == win.HTCLIENT {
-			_ = win.SetCursor(win_.src.cursor)
+			cursor := win_.src.cursor_visible ? win_.src.cursor : info.platform.hidden_cursor
+			_ = win.SetCursor(cursor)
 			return 1
 		}
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_CAPTURECHANGED:
-		if lparam == 0 && win_.src.action_frame {
-			platform_window_capture_mouse(win_, win_.internal.capture_mouse)
-			win_.src.action_frame = false
+		if lparam == 0 {
+			win_release_mouse_buttons(win_)
+			if win_.src.action_frame {
+				platform_window_capture_mouse(win_, win_.internal.capture_mouse)
+				win_.src.action_frame = false
+			}
+		} else if lparam != win.LPARAM(uintptr(hwnd)) {
+			win_release_mouse_buttons(win_)
 		}
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -1469,7 +2078,9 @@ wnd_proc :: proc "system" (
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_TIMER:
-		window_refresh_callback(win_, 0, 0, win_.w, win_.h)
+		if WIN_ADVANCED_SMOOTH_RESIZE && wparam == 1 {
+			window_refresh_callback(win_, 0, 0, win_.w, win_.h)
+		}
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_NCLBUTTONDOWN:
@@ -1496,9 +2107,8 @@ wnd_proc :: proc "system" (
 @(private = "file")
 make_window_transparent :: proc(win_: ^Window) {
 	if .Translucent not_in win_.internal.flags {return}
-	ex := win.GetWindowLongW(win_.src.window, win.GWL_EXSTYLE)
-	_ = win.SetWindowLongW(win_.src.window, win.GWL_EXSTYLE, ex | win.LONG(win.WS_EX_LAYERED))
-	_ = win.SetLayeredWindowAttributes(win_.src.window, 0, 128, win.LWA_ALPHA)
+	if !win_.src.opacity_set && win_.src.opacity == 255 {win_.src.opacity = 128}
+	win_apply_layered(win_)
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,26 +2117,22 @@ make_window_transparent :: proc(win_: ^Window) {
 
 @(private = "file")
 open_clipboard :: proc() -> bool {
-	for _ in 0 ..< 3 {
+	for i in 0 ..< 10 {
 		if win.OpenClipboard(nil) != false {return true}
+		if i < 9 {win.Sleep(1)}
 	}
 	return false
 }
 
 platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
-	if len(data.data) == 0 {return false}
+	if len(data.data) == 0 || data.type != .Text {return false}
 
-	length := win.MultiByteToWideChar(
-		win.CP_UTF8,
-		0,
-		win.LPSTR(rawptr(raw_data(data.data))),
-		-1,
-		nil,
-		0,
-	)
+	src := win.LPSTR(rawptr(raw_data(data.data)))
+	src_len := win.INT(len(data.data))
+	length := win.MultiByteToWideChar(win.CP_UTF8, 0, src, src_len, nil, 0)
 	if length <= 0 {return false}
 
-	mem := win.GlobalAlloc(win.GMEM_MOVEABLE, uint(length) * size_of(u16))
+	mem := win.GlobalAlloc(win.GMEM_MOVEABLE, uint(length + 1) * size_of(u16))
 	if mem == nil {return false}
 	hg := win.HGLOBAL(mem)
 	buffer := win.GlobalLock(hg)
@@ -1534,23 +2140,32 @@ platform_write_clipboard :: proc(data: Transfer_Data) -> bool {
 		_ = win.GlobalFree(mem)
 		return false
 	}
-	_ = win.MultiByteToWideChar(
-		win.CP_UTF8,
-		0,
-		win.LPSTR(rawptr(raw_data(data.data))),
-		-1,
-		win.LPWSTR(buffer),
-		length,
-	)
+	written := win.MultiByteToWideChar(win.CP_UTF8, 0, src, src_len, win.LPWSTR(buffer), length)
+	if written == 0 {
+		_ = win.GlobalUnlock(hg)
+		_ = win.GlobalFree(mem)
+		debug_report(.Warning, .Clipboard, "clipboard text conversion failed")
+		return false
+	}
+	buf16 := ([^]u16)(buffer)
+	if int(written) < int(length) + 1 {buf16[written] = 0}
 	_ = win.GlobalUnlock(hg)
 
 	if !open_clipboard() {
 		_ = win.GlobalFree(mem)
+		debug_report(.Warning, .Clipboard, "failed to open clipboard for writing")
 		return false
 	}
-	_ = win.EmptyClipboard()
-	_ = win.SetClipboardData(win.CF_UNICODETEXT, win.HANDLE(hg))
+	ok := win.EmptyClipboard() != false
+	if ok && win.SetClipboardData(win.CF_UNICODETEXT, win.HANDLE(hg)) == nil {
+		ok = false
+	}
 	_ = win.CloseClipboard()
+	if !ok {
+		_ = win.GlobalFree(mem)
+		debug_report(.Warning, .Clipboard, "failed to set clipboard data")
+		return false
+	}
 	return true
 }
 
@@ -1560,7 +2175,25 @@ platform_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, boo
 	defer _ = win.CloseClipboard()
 
 	hdata := win.GetClipboardData(win.CF_UNICODETEXT)
-	if hdata == nil {return {}, false}
+	if hdata == nil {
+		ansi_handle := win.GetClipboardData(win.CF_TEXT)
+		if ansi_handle == nil {return {}, false}
+		ansi := ([^]u8)(win.GlobalLock(win.HGLOBAL(ansi_handle)))
+		if ansi == nil {return {}, false}
+		defer _ = win.GlobalUnlock(win.HGLOBAL(ansi_handle))
+		ansi_len := 0
+		ansi_limit := int(win.GlobalSize(win.HGLOBAL(ansi_handle)))
+		for ansi_len < ansi_limit && ansi[ansi_len] != 0 {ansi_len += 1}
+		wide_len := win.MultiByteToWideChar(win.CP_ACP, 0, win.LPSTR(rawptr(ansi)), win.INT(ansi_len), nil, 0)
+		if wide_len <= 0 {return {}, false}
+		wide_buf := make([]u16, int(wide_len), context.temp_allocator)
+		_ = win.MultiByteToWideChar(win.CP_ACP, 0, win.LPSTR(rawptr(ansi)), win.INT(ansi_len), win.LPWSTR(raw_data(wide_buf)), wide_len)
+		out_len := win.WideCharToMultiByte(win.CP_UTF8, 0, win.LPCWSTR(rawptr(raw_data(wide_buf))), wide_len, nil, 0, nil, nil)
+		if out_len <= 0 {return {}, false}
+		out := make([]u8, int(out_len))
+		_ = win.WideCharToMultiByte(win.CP_UTF8, 0, win.LPCWSTR(rawptr(raw_data(wide_buf))), wide_len, win.LPSTR(raw_data(out)), out_len, nil, nil)
+		return Transfer_Data{type = .Text, data = out}, true
+	}
 
 	wstr := win.LPCWSTR(win.GlobalLock(win.HGLOBAL(hdata)))
 	if wstr == nil {return {}, false}
@@ -1609,12 +2242,18 @@ create_dib :: proc(hdc: win.HDC, w, h: i32, format: Format, native: ^Native_Imag
 		_ = win.DeleteObject(win.HGDIOBJ(bitmap))
 		return false
 	}
-	_ = win.SelectObject(mem_dc, win.HGDIOBJ(bitmap))
+	prev := win.SelectObject(mem_dc, win.HGDIOBJ(bitmap))
+	if prev == nil {
+		_ = win.DeleteDC(mem_dc)
+		_ = win.DeleteObject(win.HGDIOBJ(bitmap))
+		return false
+	}
 
 	native.bitmap = bitmap
 	native.hdc = mem_dc
 	native.bits = ([^]u8)(bits)
 	native.format = .BGRA8
+	native.prev = prev
 	return true
 }
 
@@ -1654,22 +2293,26 @@ platform_create_surface_ptr :: proc(
 
 platform_window_blit_surface :: proc(win_: ^Window, surface: ^Surface) {
 	if surface == nil || surface.native.bitmap == nil {return}
-	w := min(win_.w, surface.w)
-	h := min(win_.h, surface.h)
-	copy_image_data(
-		surface.native.bits[:w * h * 4],
-		w,
-		h,
-		surface.native.format,
-		surface.data,
-		surface.format,
-		surface.convert_func,
-	)
-	_ = win.BitBlt(win_.src.hdc, 0, 0, w, h, surface.native.hdc, 0, 0, win.SRCCOPY)
+	cw := min(win_.w, surface.w)
+	ch := min(win_.h, surface.h)
+	if cw <= 0 || ch <= 0 {return}
+	channels := int(layout(surface.format).channels)
+	if channels <= 0 {return}
+	for row in 0 ..< int(ch) {
+		src := surface.data[row * int(surface.w) * channels:row * int(surface.w) * channels + int(cw) * channels]
+		dst := surface.native.bits[row * int(surface.w) * 4:row * int(surface.w) * 4 + int(cw) * 4]
+		copy_image_data(dst, cw, 1, surface.native.format, src, surface.format, surface.convert_func)
+	}
+	_ = win.BitBlt(win_.src.hdc, 0, 0, cw, ch, surface.native.hdc, 0, 0, win.SRCCOPY)
 }
 
 platform_surface_free_ptr :: proc(surface: ^Surface) {
-	if surface.native.hdc != nil {_ = win.DeleteDC(surface.native.hdc)}
+	if surface.native.hdc != nil {
+		if surface.native.prev != nil {
+			_ = win.SelectObject(surface.native.hdc, surface.native.prev)
+		}
+		_ = win.DeleteDC(surface.native.hdc)
+	}
 	if surface.native.bitmap != nil {_ = win.DeleteObject(win.HGDIOBJ(surface.native.bitmap))}
 	surface.native = {}
 }
@@ -1680,8 +2323,16 @@ platform_surface_free_ptr :: proc(surface: ^Surface) {
 
 @(private = "file")
 find_monitor_device :: proc(hmon: win.HMONITOR, name: [^]u16) -> int {
-	for device, i in info.platform.monitor_devices {
-		if device.hmonitor == hmon {return i}
+	for &device, i in info.platform.monitor_devices {
+		if device.hmonitor == hmon {
+			if name != nil {
+				for j in 0 ..< len(device.name) - 1 {
+					device.name[j] = u16(name[j])
+					if name[j] == 0 {break}
+				}
+			}
+			return i
+		}
 	}
 	device := Monitor_Device {
 		hmonitor = hmon,
@@ -1760,10 +2411,12 @@ monitor_enum_proc :: proc "system" (
 		}
 	}
 	m.scale_x, m.scale_y = scale_x, scale_y
-	m.pixel_ratio = scale_x >= 2 ? 2 : 1
+	m.pixel_ratio = info.platform.per_monitor_dpi ? 1 : scale_x
 	if scale_x > 0 && scale_y > 0 {
-		m.phys_w = f32(m.mode.w) / scale_x / 96 * 25.4
-		m.phys_h = f32(m.mode.h) / scale_y / 96 * 25.4
+		div_x := info.platform.per_monitor_dpi ? scale_x : f32(1)
+		div_y := info.platform.per_monitor_dpi ? scale_y : f32(1)
+		m.phys_w = f32(m.mode.w) / div_x / 96 * 25.4
+		m.phys_h = f32(m.mode.h) / div_y / 96 * 25.4
 	}
 
 	name, _ := win.wstring_to_utf8_alloc(win.LPCWSTR(&mi.szDevice[0]), -1, context.temp_allocator)
@@ -1778,12 +2431,43 @@ monitor_enum_proc :: proc "system" (
 
 platform_poll_monitors :: proc() {
 	poll_context = context
+	poll_context_valid = true
 	if info.platform.instance == nil {return}
+
+	snap_nodes: [dynamic]^Monitor_Node
+	snap_connected: [dynamic]bool
+	defer {delete(snap_nodes); delete(snap_connected)}
 	for node := info.monitors.list.head; node != nil; node = node.next {
+		append(&snap_nodes, node)
+		append(&snap_connected, !node.disconnected)
 		node.disconnected = true
 	}
 	if win.EnumDisplayMonitors(nil, nil, monitor_enum_proc, 0) == false {
 		return
+	}
+
+	if info.monitors.primary == nil || info.monitors.primary.disconnected {
+		info.monitors.primary = nil
+		info.platform.primary = nil
+		for node := info.monitors.list.head; node != nil; node = node.next {
+			if !node.disconnected {
+				info.monitors.primary = node
+				info.platform.primary = node
+				break
+			}
+		}
+	}
+
+	for node := info.monitors.list.head; node != nil; node = node.next {
+		was_connected := false
+		for snap, i in snap_nodes {
+			if snap == node {was_connected = snap_connected[i]; break}
+		}
+		if was_connected && node.disconnected {
+			monitor_callback(info.root, &node.mon, false)
+		} else if !was_connected && !node.disconnected {
+			monitor_callback(info.root, &node.mon, true)
+		}
 	}
 }
 
@@ -1886,12 +2570,67 @@ platform_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mod
 	return raw_data(modes)
 }
 
+@(private = "file")
+monitor_dc :: proc(mon: ^Monitor) -> (win.HDC, bool, int) {
+	name := monitor_device_name(mon)
+	if name != nil {
+		if dc := CreateDCW(nil, name, nil, nil); dc != nil {
+			index := -1
+			if mon != nil && mon.node != nil {index = int(mon.node.platform_id2)}
+			return dc, true, index
+		}
+	}
+	primary_index := -1
+	if info.monitors.primary != nil && info.monitors.primary.mon.node != nil {
+		primary_index = int(info.monitors.primary.mon.node.platform_id2)
+	}
+	return win.GetDC(nil), false, primary_index
+}
+
+@(private = "file")
+release_monitor_dc :: proc(dc: win.HDC, created: bool) {
+	if created {
+		_ = win.DeleteDC(dc)
+	} else {
+		_ = win.ReleaseDC(nil, dc)
+	}
+}
+
+@(private = "file")
+save_gamma_once :: proc(dc: win.HDC, index: int) {
+	if index < 0 {return}
+	p := &info.platform
+	for saved in p.saved_gammas {
+		if saved.index == index {return}
+	}
+	values: [3][256]u16
+	if GetDeviceGammaRamp(dc, &values[0][0]) == false {return}
+	append(&p.saved_gammas, Saved_Gamma{index = index, ramp = values})
+}
+
+@(private = "file")
+restore_saved_display_state :: proc() {
+	p := &info.platform
+	for i in 0 ..< len(p.saved_modes) {
+		name := win.LPCWSTR(rawptr(raw_data(p.saved_modes[i].name[:])))
+		dm := p.saved_modes[i].mode
+		_ = apply_display_mode(name, &dm)
+	}
+	for saved in p.saved_gammas {
+		if saved.index < 0 || saved.index >= len(p.monitor_devices) {continue}
+		dc := CreateDCW(nil, win.LPCWSTR(rawptr(raw_data(p.monitor_devices[saved.index].name[:]))), nil, nil)
+		if dc == nil {continue}
+		ramp := saved.ramp
+		_ = SetDeviceGammaRamp(dc, &ramp[0][0])
+		_ = win.DeleteDC(dc)
+	}
+}
+
 platform_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
-	_ = mon
 	if ramp == nil {return false}
 	values: [3][256]u16
-	dc := win.GetDC(nil)
-	defer _ = win.ReleaseDC(nil, dc)
+	dc, created, _ := monitor_dc(mon)
+	defer release_monitor_dc(dc, created)
 	if GetDeviceGammaRamp(dc, &values[0][0]) == false {return false}
 
 	red := make([]u16, 256)
@@ -1909,29 +2648,31 @@ platform_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> boo
 }
 
 platform_monitor_set_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
-	_ = mon
-	if ramp == nil || len(ramp.red) != 256 {return false}
+	if ramp == nil || len(ramp.red) != 256 || len(ramp.green) != 256 || len(ramp.blue) != 256 {
+		return false
+	}
 	values: [3][256]u16
 	for i in 0 ..< 256 {
 		values[0][i] = ramp.red[i]
 		values[1][i] = ramp.green[i]
 		values[2][i] = ramp.blue[i]
 	}
-	dc := win.GetDC(nil)
-	defer _ = win.ReleaseDC(nil, dc)
+	dc, created, dc_index := monitor_dc(mon)
+	defer release_monitor_dc(dc, created)
+	save_gamma_once(dc, dc_index)
 	return SetDeviceGammaRamp(dc, &values[0][0]) != false
 }
 
 platform_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
-	_ = mon
 	values: [3][256]u16
 	inv := 1.0 / max(gamma, 0.01)
 	for i in 0 ..< 256 {
 		v := u16(65535 * math.pow(f32(i) / 255, inv))
 		values[0][i], values[1][i], values[2][i] = v, v, v
 	}
-	dc := win.GetDC(nil)
-	defer _ = win.ReleaseDC(nil, dc)
+	dc, created, dc_index := monitor_dc(mon)
+	defer release_monitor_dc(dc, created)
+	save_gamma_once(dc, dc_index)
 	return SetDeviceGammaRamp(dc, &values[0][0]) != false
 }
 
@@ -1962,10 +2703,12 @@ platform_monitor_request_mode :: proc(
 		dm.dmBitsPerPel = win.DWORD(mode.red + mode.green + mode.blue)
 	}
 
-	if ChangeDisplaySettingsExW(name, &dm, nil, CDS_TEST, nil) !=
-	   DISP_CHANGE_SUCCESSFUL {return false}
-	if ChangeDisplaySettingsExW(name, &dm, nil, CDS_UPDATEREGISTRY, nil) !=
-	   DISP_CHANGE_SUCCESSFUL {return false}
+	if ChangeDisplaySettingsExW(name, &dm, nil, CDS_TEST, nil) != DISP_CHANGE_SUCCESSFUL {
+		return false
+	}
+	if ChangeDisplaySettingsExW(name, &dm, nil, CDS_UPDATEREGISTRY, nil) != DISP_CHANGE_SUCCESSFUL {
+		return false
+	}
 
 	mon.mode = mode_from_devmode(&dm)
 	return true
@@ -1995,21 +2738,21 @@ window_wayland :: proc(win_: ^Window) -> rawptr {return nil}
 
 
 key_map_phys :: proc(key: Key) -> Key {
-	if (key >= .F13 && key <= .F25) ||
-	   (key >= .World1 && key <= .World2) ||
-	   (key >= .PadSlash && key <= .PadReturn) ||
-	   key == .Pause {
+	#partial switch key {
+	case .Return, .Tab, .BackSpace, .Escape:
 		return key
 	}
+	if key == .None || key >= .Delete {return key}
 
 	vk := win.UINT(0)
 	if u16(key) < KEY_FINAL {vk = win.UINT(info.api_keycodes[u16(key)])}
+	if vk == 0 {return key}
 	ch := win.MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)
 	if ch >= 32 && ch < 127 {
 		if ch >= 'A' && ch <= 'Z' {ch += 32}
 		return Key(u16(ch))
 	}
-	return .None
+	return key
 }
 
 // ---------------------------------------------------------------------------
@@ -2134,13 +2877,71 @@ platform_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	out.kind = .WGL
 	out.ctx = ctx
 	out.format = format
+	out.pfd = pfd
 	return out
 }
 
 platform_delete_context_opengl :: proc(ctx: ^GL_Context) {
 	if ctx == nil {return}
-	if ctx.ctx != nil {_ = win.wglDeleteContext(ctx.ctx)}
+	if ctx.ctx != nil {
+		if win.wglGetCurrentContext() == ctx.ctx {
+			_ = win.wglMakeCurrent(nil, nil)
+		}
+		_ = win.wglDeleteContext(ctx.ctx)
+	}
 	free(ctx)
+}
+
+platform_clone_context_opengl :: proc(orig: ^GL_Context) -> ^GL_Context {
+	if orig == nil || orig.ctx == nil {return nil}
+	prev_ctx := win.wglGetCurrentContext()
+	prev_dc := win.wglGetCurrentDC()
+	defer if prev_ctx != nil {
+		_ = win.wglMakeCurrent(prev_dc, prev_ctx)
+	}
+	p := &info.platform
+	dummy := win.CreateWindowExW(
+		0,
+		win.LPCWSTR(raw_data(p.class_name_w[:])),
+		nil,
+		0,
+		0,
+		0,
+		1,
+		1,
+		nil,
+		nil,
+		p.instance,
+		nil,
+	)
+	if dummy == nil {return nil}
+	defer _ = win.DestroyWindow(dummy)
+	dc := win.GetDC(dummy)
+	if dc == nil {return nil}
+	defer _ = win.ReleaseDC(dummy, dc)
+
+	pfd := orig.pfd
+	format := win.ChoosePixelFormat(dc, &pfd)
+	if format == 0 || win.SetPixelFormat(dc, format, &pfd) == false {return nil}
+	dummy_ctx := win.wglCreateContext(dc)
+	if dummy_ctx == nil {return nil}
+	defer _ = win.wglDeleteContext(dummy_ctx)
+	if win.wglMakeCurrent(dc, dummy_ctx) == false {return nil}
+	defer _ = win.wglMakeCurrent(nil, nil)
+
+	attribs := [1]i32{0}
+	ctx := win.HGLRC(nil)
+	if create := (CreateContextAttribsProc)(win.wglGetProcAddress("wglCreateContextAttribsARB"));
+	   create != nil {
+		ctx = create(dc, orig.ctx, &attribs[0])
+	}
+	if ctx == nil {return nil}
+	out := new(GL_Context)
+	out.kind = .WGL
+	out.ctx = ctx
+	out.format = format
+	out.pfd = pfd
+	return out
 }
 
 platform_window_set_context_opengl :: proc(win_: ^Window, ctx: ^GL_Context) -> bool {
@@ -2150,9 +2951,41 @@ platform_window_set_context_opengl :: proc(win_: ^Window, ctx: ^GL_Context) -> b
 		return true
 	}
 
-	pfd: win.PIXELFORMATDESCRIPTOR
-	if win.DescribePixelFormat(win_.src.hdc, ctx.format, u32(size_of(pfd)), &pfd) != 0 {
-		_ = win.SetPixelFormat(win_.src.hdc, ctx.format, &pfd)
+	pfd_matches := proc(a, b: ^win.PIXELFORMATDESCRIPTOR) -> bool {
+		flags: win.DWORD = win.PFD_DRAW_TO_WINDOW | win.PFD_SUPPORT_OPENGL | win.PFD_DOUBLEBUFFER | win.PFD_STEREO
+		return a.iPixelType == b.iPixelType &&
+			a.cColorBits == b.cColorBits &&
+			a.cAlphaBits == b.cAlphaBits &&
+			a.cDepthBits == b.cDepthBits &&
+			a.cStencilBits == b.cStencilBits &&
+			(a.dwFlags & flags) == (b.dwFlags & flags)
+	}
+	// Pixel format is set-once per DC; an existing mismatch cannot be replaced.
+	if existing := GetPixelFormat(win_.src.hdc); existing != 0 {
+		actual: win.PIXELFORMATDESCRIPTOR
+		if win.DescribePixelFormat(win_.src.hdc, existing, u32(size_of(actual)), &actual) == 0 ||
+		   !pfd_matches(&actual, &ctx.pfd) {
+			debug_report(.Warning, .OpenGL, "window DC already has a mismatched pixel format")
+			return false
+		}
+	} else {
+		format := i32(ctx.format)
+		actual: win.PIXELFORMATDESCRIPTOR
+		described := win.DescribePixelFormat(win_.src.hdc, ctx.format, u32(size_of(actual)), &actual) != 0
+		if !described || !pfd_matches(&actual, &ctx.pfd) {
+			want := ctx.pfd
+			chosen := win.ChoosePixelFormat(win_.src.hdc, &want)
+			if chosen == 0 {
+				debug_report(.Warning, .OpenGL, "no matching pixel format on target window")
+				return false
+			}
+			format = chosen
+			actual = want
+		}
+		if win.SetPixelFormat(win_.src.hdc, format, &actual) == false {
+			debug_report(.Warning, .OpenGL, "failed to set pixel format on target window")
+			return false
+		}
 	}
 	if win.wglMakeCurrent(win_.src.hdc, ctx.ctx) == false {return false}
 	win_.src.gl_context = ctx
@@ -2217,7 +3050,11 @@ platform_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 }
 
 platform_delete_context_egl :: proc(ctx: ^GL_Context) {
-	_ = ctx
+	if ctx != nil && ctx.kind == .WGL {
+		platform_delete_context_opengl(ctx)
+		return
+	}
+	free(ctx)
 }
 
 platform_window_set_context_egl :: proc(win_: ^Window, ctx: ^GL_Context) -> bool {
@@ -2229,7 +3066,10 @@ platform_window_set_context_egl :: proc(win_: ^Window, ctx: ^GL_Context) -> bool
 platform_window_get_context_egl :: proc(win_: ^Window) -> ^GL_Context {return win_.src.gl_context}
 
 platform_egl_context_get_surface :: proc(ctx: ^GL_Context) -> rawptr {
-	_ = ctx
+	if ctx == nil || ctx.kind != .WGL {return nil}
+	if win.wglGetCurrentContext() == ctx.ctx {
+		return rawptr(win.wglGetCurrentDC())
+	}
 	return nil
 }
 
@@ -2342,7 +3182,7 @@ platform_gamepad_count :: proc() -> int {
 	n := 0
 	for i in 0 ..< 4 {
 		state: XInput_State
-		if xinput_proc_state(u32(i), &state) == 0 {n += 1}
+		if xinput_proc_state(u32(i), &state) == 0 {n = i + 1}
 	}
 	return n
 }

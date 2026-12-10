@@ -111,6 +111,7 @@ Platform_Info :: struct {
 	dnd_root:           ^Drop_Data,
 	dnd_cur:            ^Drop_Data,
 	primary:            ^Monitor_Node,
+	next_touch_id:      u32,
 }
 
 Window_Src :: struct {
@@ -121,6 +122,13 @@ Window_Src :: struct {
 	gl_context:    ^GL_Context,
 	x, y, w, h:    i32,
 	metal_layer:   ^MetalLayer,
+	touches:       [dynamic]Mac_Touch_Track,
+}
+
+Mac_Touch_Track :: struct {
+	id:       u32,
+	identity: objc.id,
+	x, y:     i32,
 }
 
 Native_Image :: struct {
@@ -160,6 +168,25 @@ OpenGLPixelFormat :: struct {
 OpenGLContext :: struct {
 	using _: objc.Object,
 }
+
+@(objc_class = "NSTouch")
+Ns_Touch :: struct {
+	using _: objc.Object,
+}
+
+@(private = "file")
+NS_TOUCH_PHASE_BEGAN :: objc.UInteger(1 << 0)
+@(private = "file")
+NS_TOUCH_PHASE_MOVED :: objc.UInteger(1 << 1)
+@(private = "file")
+NS_TOUCH_PHASE_STATIONARY :: objc.UInteger(1 << 2)
+@(private = "file")
+NS_TOUCH_PHASE_ENDED :: objc.UInteger(1 << 3)
+@(private = "file")
+NS_TOUCH_PHASE_CANCELLED :: objc.UInteger(1 << 4)
+
+@(private = "file")
+NS_TOUCH_TYPE_MASK_INDIRECT :: objc.UInteger(1 << 1)
 
 GL_Context_Kind :: enum u8 {
 	OpenGL,
@@ -408,6 +435,10 @@ register_view_class :: proc() -> objc.Class {
 	add_method(cls, "scrollWheel:", view_scroll_wheel, "v@:@")
 	add_method(cls, "mouseEntered:", view_mouse_entered, "v@:@")
 	add_method(cls, "mouseExited:", view_mouse_exited, "v@:@")
+	add_method(cls, "touchesBeganWithEvent:", view_touches_began, "v@:@")
+	add_method(cls, "touchesMovedWithEvent:", view_touches_moved, "v@:@")
+	add_method(cls, "touchesEndedWithEvent:", view_touches_ended, "v@:@")
+	add_method(cls, "touchesCancelledWithEvent:", view_touches_cancelled, "v@:@")
 	add_method(cls, "keyDown:", view_key_down, "v@:@")
 	add_method(cls, "keyUp:", view_key_up, "v@:@")
 	add_method(cls, "flagsChanged:", view_flags_changed, "v@:@")
@@ -629,6 +660,7 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 
 	objc.Window_setContentView(window, view)
 	objc.View_setWantsLayer(view, true)
+	mac_enable_touches(view)
 	ns_send(nil, window, "makeFirstResponder:", view)
 
 	platform_window_fetch_size(win)
@@ -650,38 +682,49 @@ register_dragged_types :: proc(view: ^objc.View) {
 }
 
 platform_window_close :: proc(win: ^Window) {
-	if win.src.gl_context != nil {
-		platform_delete_context_opengl(win.src.gl_context)
-		win.src.gl_context = nil
-	}
-	if win.src.tracking_area != nil {
-		ns_send(nil, win.src.tracking_area, "release")
-		win.src.tracking_area = nil
-	}
-
+	if win == nil {return}
+	// Claim fields into locals first: callbacks may destroy win re-entrantly.
+	gl_context := win.src.gl_context
+	win.src.gl_context = nil
+	tracking_area := win.src.tracking_area
+	win.src.tracking_area = nil
 	window := win.src.window
+	win.src.window = nil
+	view := win.src.view
+	win.src.view = nil
+	delegate := win.src.delegate
+	win.src.delegate = nil
+	metal_layer := win.src.metal_layer
+	win.src.metal_layer = nil
+	tracks := win.src.touches
+	win.src.touches = nil
+
+	mac_touch_cancel_tracks(win, tracks)
+
+	alive := mac_window_alive(win)
+	if gl_context != nil {
+		platform_delete_context_opengl(gl_context)
+	}
+	if tracking_area != nil {
+		ns_send(nil, tracking_area, "release")
+	}
 	if window != nil {
 		ns_send(nil, window, "orderOut:", objc.id(nil))
 		ns_send(nil, window, "setDelegate:", objc.id(nil))
-		if win.src.delegate != nil {
-			ns_send(nil, win.src.delegate, "release")
-			win.src.delegate = nil
+		if delegate != nil {
+			ns_send(nil, delegate, "release")
 		}
-		if win.src.metal_layer != nil {
-			ns_send(nil, win.src.metal_layer, "release")
-			win.src.metal_layer = nil
+		if metal_layer != nil {
+			ns_send(nil, metal_layer, "release")
 		}
-
-		if win.src.view != nil {
-			ns_send(nil, win.src.view, "release")
-			win.src.view = nil
+		if view != nil {
+			ns_send(nil, view, "release")
 		}
 		ns_send(nil, window, "close")
 		ns_send(nil, window, "release")
-		win.src.window = nil
 	}
 
-	platform_poll_events()
+	if alive {platform_poll_events()}
 }
 
 platform_window_show :: proc(win: ^Window) {
@@ -1255,6 +1298,230 @@ view_mouse_exited :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	win := get_window_ivar(self)
 	if win == nil {return}
 	mouse_notify_callback(win, win.internal.last_mouse_x, win.internal.last_mouse_y, false)
+}
+
+// ---------------------------------------------------------------------------
+// Trackpad touch (NSTouch via NSResponder touches*WithEvent:)
+// ---------------------------------------------------------------------------
+// A trackpad tap also generates mouseDown; intentionally not suppressed.
+
+@(private = "file")
+mac_enable_touches :: proc(view: ^objc.View) {
+	// AppKit delivers touches* only to views that opt in via allowedTouchTypes.
+	if ns_send(
+		objc.BOOL,
+		view,
+		"respondsToSelector:",
+		objc.sel_registerName("setAllowedTouchTypes:"),
+	) {
+		cur := ns_send(objc.UInteger, view, "allowedTouchTypes")
+		ns_send(nil, view, "setAllowedTouchTypes:", cur | NS_TOUCH_TYPE_MASK_INDIRECT)
+	} else if ns_send(
+		objc.BOOL,
+		view,
+		"respondsToSelector:",
+		objc.sel_registerName("setAcceptsTouchEvents:"),
+	) {
+		ns_send(nil, view, "setAcceptsTouchEvents:", objc.BOOL(true))
+	}
+}
+
+@(private = "file")
+mac_touch_identity_equal :: proc(a, b: objc.id) -> bool {
+	// Identity must compare via isEqual:, not pointer equality.
+	if a == nil || b == nil {return a == b}
+	if a == b {return true}
+	return ns_send(objc.BOOL, (^objc.Object)(a), "isEqual:", b)
+}
+
+@(private = "file")
+mac_touch_identity_retain :: proc(identity: objc.id) {
+	if identity != nil {ns_send(nil, (^objc.Object)(identity), "retain")}
+}
+
+@(private = "file")
+mac_touch_identity_release :: proc(identity: objc.id) {
+	if identity != nil {ns_send(nil, (^objc.Object)(identity), "release")}
+}
+
+@(private = "file")
+mac_touch_find :: proc(win: ^Window, identity: objc.id) -> int {
+	for t, i in win.src.touches {
+		if mac_touch_identity_equal(t.identity, identity) {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+mac_touch_alloc_id :: proc() -> u32 {
+	p := &info.platform
+	id := p.next_touch_id
+	if id == 0 {id = 1}
+	p.next_touch_id = id + 1
+	if p.next_touch_id == 0 {p.next_touch_id = 1}
+	return id
+}
+
+@(private = "file")
+mac_window_alive :: proc(win: ^Window) -> bool {
+	if win == nil {return false}
+	for w := info.root; w != nil; {
+		if w == win {return true}
+		w = w.next
+	}
+	return false
+}
+
+@(private = "file")
+mac_touch_cancel_tracks :: proc(win: ^Window, tracks: [dynamic]Mac_Touch_Track) {
+	for t in tracks {
+		touch_callback(win, t.id, t.x, t.y, 0, .Cancel)
+		if !mac_window_alive(win) {
+			for tr in tracks {mac_touch_identity_release(tr.identity)}
+			delete(tracks)
+			return
+		}
+	}
+	for t in tracks {mac_touch_identity_release(t.identity)}
+	if tracks != nil {delete(tracks)}
+}
+
+@(private = "file")
+mac_touch_cancel_all :: proc(win: ^Window) {
+	if win == nil || len(win.src.touches) == 0 {return}
+	tracks := win.src.touches
+	win.src.touches = nil
+	mac_touch_cancel_tracks(win, tracks)
+}
+
+@(private = "file")
+mac_touch_point :: proc(win: ^Window, touch: ^Ns_Touch) -> (x, y: i32) {
+	// normalizedPosition is trackpad-device-relative, not view-relative.
+	np := ns_send(objc.Point, touch, "normalizedPosition")
+	x = i32(f64(np.x) * f64(win.w))
+	y = i32((1.0 - f64(np.y)) * f64(win.h))
+	x = clamp(x, 0, max(win.w - 1, 0))
+	y = clamp(y, 0, max(win.h - 1, 0))
+	return
+}
+
+@(private = "file")
+mac_handle_touches :: proc(
+	self: objc.id,
+	event: objc.id,
+	phase: objc.UInteger,
+	action: Touch_Action,
+) {
+	win := get_window_ivar(self)
+	if win == nil || event == nil {return}
+	set := ns_send(
+		^objc.Object,
+		(^objc.Event)(event),
+		"touchesMatchingPhase:inView:",
+		phase,
+		self,
+	)
+	touches: ^objc.Object
+	if set != nil {touches = ns_send(^objc.Object, set, "allObjects")}
+	if touches == nil {
+		if action == .Cancel {mac_touch_cancel_all(win)}
+		return
+	}
+	count := ns_send(objc.UInteger, touches, "count")
+	if action == .Cancel && count == 0 {
+		mac_touch_cancel_all(win)
+		return
+	}
+	for i in 0 ..< int(count) {
+		touch_obj := ns_send(^objc.Object, touches, "objectAtIndex:", objc.UInteger(i))
+		if touch_obj == nil {continue}
+		touch := (^Ns_Touch)(touch_obj)
+		identity := ns_send(objc.id, touch, "identity")
+		if identity == nil {continue}
+		x, y := mac_touch_point(win, touch)
+		idx := mac_touch_find(win, identity)
+		switch action {
+		case .Down:
+			if win.src.window == nil {continue}
+			if idx >= 0 {
+				win.src.touches[idx].x, win.src.touches[idx].y = x, y
+			} else {
+				mac_touch_identity_retain(identity)
+				append(
+					&win.src.touches,
+					Mac_Touch_Track {
+						id = mac_touch_alloc_id(),
+						identity = identity,
+						x = x,
+						y = y,
+					},
+				)
+				idx = len(win.src.touches) - 1
+			}
+			id := win.src.touches[idx].id
+			touch_callback(win, id, x, y, 1, .Down)
+			if !mac_window_alive(win) {return}
+		case .Move:
+			if idx < 0 {
+				if win.src.window == nil {continue}
+				mac_touch_identity_retain(identity)
+				append(
+					&win.src.touches,
+					Mac_Touch_Track {
+						id = mac_touch_alloc_id(),
+						identity = identity,
+						x = x,
+						y = y,
+					},
+				)
+				id := win.src.touches[len(win.src.touches) - 1].id
+				touch_callback(win, id, x, y, 1, .Down)
+				if !mac_window_alive(win) {return}
+				continue
+			}
+			if win.src.touches[idx].x == x && win.src.touches[idx].y == y {continue}
+			win.src.touches[idx].x, win.src.touches[idx].y = x, y
+			id := win.src.touches[idx].id
+			touch_callback(win, id, x, y, 1, .Move)
+			if !mac_window_alive(win) {return}
+		case .Up, .Cancel:
+			if idx < 0 {continue}
+			t := win.src.touches[idx]
+			ordered_remove(&win.src.touches, idx)
+			mac_touch_identity_release(t.identity)
+			touch_callback(win, t.id, x, y, 0, action)
+			if !mac_window_alive(win) {return}
+		}
+	}
+}
+
+view_touches_began :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	mac_handle_touches(self, event, NS_TOUCH_PHASE_BEGAN, .Down)
+}
+
+view_touches_moved :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	mac_handle_touches(
+		self,
+		event,
+		NS_TOUCH_PHASE_MOVED | NS_TOUCH_PHASE_STATIONARY,
+		.Move,
+	)
+}
+
+view_touches_ended :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	mac_handle_touches(self, event, NS_TOUCH_PHASE_ENDED, .Up)
+}
+
+view_touches_cancelled :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	mac_handle_touches(self, event, NS_TOUCH_PHASE_CANCELLED, .Cancel)
 }
 
 view_key_down :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
@@ -2083,8 +2350,8 @@ platform_window_move_cursor :: proc(win: ^Window, x, y: i32) {
 	WarpMouseCursorPosition(
 		objc.Point{x = objc.Float(f64(win.x + x)), y = objc.Float(f64(win.y + y))},
 	)
-	win.internal.last_mouse_x = x - win.x
-	win.internal.last_mouse_y = y - win.y
+	win.internal.last_mouse_x = x
+	win.internal.last_mouse_y = y
 }
 
 platform_window_set_cursor_visible :: proc(win: ^Window, show: bool) {

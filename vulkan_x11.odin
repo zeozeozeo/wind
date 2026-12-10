@@ -88,6 +88,9 @@ window_create_surface_vulkan :: proc(
 	result: Vulkan_Result,
 ) {
 	if win == nil {return {}, Vulkan_Result(-1)}
+	if info.platform.display == nil && !info.platform.use_wayland {
+		return {}, Vulkan_Result(-1)
+	}
 	when ODIN_OS == .Linux {
 		if info.platform.use_wayland {
 			result = create_wayland_surface(win, instance, &surface)
@@ -111,16 +114,17 @@ physical_device_presentation_support_vulkan :: proc(
 	physical_device: Vulkan_Physical_Device,
 	queue_family_index: u32,
 ) -> bool {
-	proc_ptr := instance_proc_address_vulkan(
-		instance,
-		"vkGetPhysicalDeviceXlibPresentationSupportKHR",
-	)
-	if proc_ptr == nil {return false}
 	when ODIN_OS == .Linux {
 		if info.platform.use_wayland {
 			return wayland_presentation_support(instance, physical_device, queue_family_index)
 		}
 	}
+	if info.platform.display == nil {return false}
+	proc_ptr := instance_proc_address_vulkan(
+		instance,
+		"vkGetPhysicalDeviceXlibPresentationSupportKHR",
+	)
+	if proc_ptr == nil {return false}
 	query := (PFN_vkGetPhysicalDeviceXlibPresentationSupportKHR)(proc_ptr)
 	visual := xlib.DefaultVisual(info.platform.display, info.platform.screen)
 	return(

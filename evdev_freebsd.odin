@@ -322,3 +322,12 @@ platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	if index < 0 || index >= len(linux_gamepads) {return {}, false}
 	return linux_gamepads[index].state, true
 }
+
+freebsd_shutdown_pollers :: proc() {
+	for i in 0 ..< len(linux_gamepads) {
+		if linux_gamepads[i].fd != -1 {posix.close(linux_gamepads[i].fd)}
+		delete(linux_gamepads[i].path)
+	}
+	if linux_gamepads != nil {delete(linux_gamepads); linux_gamepads = nil}
+	linux_gamepad_dir_time = {}
+}

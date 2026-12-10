@@ -137,7 +137,7 @@ init_keycodes :: proc() {
 	for i in 0 ..< 256 {info.keycodes[i] = .None}
 	for entry in key_table {info.keycodes[entry.code] = entry.key}
 
-	for i in int(Key.Space) ..< int(Key.Count) {
+	for i in 0 ..< int(Key.Count) {
 		for y in 0 ..< 256 {
 			if info.keycodes[y] == Key(i) {
 				info.api_keycodes[i] = u32(y)

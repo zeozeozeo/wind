@@ -1395,6 +1395,7 @@ mouse_notify_callback :: proc(win: ^Window, x, y: i32, status: bool) {
 }
 
 touch_callback :: proc(win: ^Window, id: u32, x, y: i32, pressure: f32, action: Touch_Action) {
+	if win == nil {return}
 	typ: Event_Type
 	switch action {
 	case .Down:

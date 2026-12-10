@@ -1,6 +1,8 @@
 // OpenGL and EGL context API.
 package wind
 
+import "core:strings"
+
 GL_Release_Behavior :: enum i32 {
 	Flush,
 	None,
@@ -113,7 +115,7 @@ window_set_swap_interval_opengl :: proc(win: ^Window, interval: i32) {
 
 @(require_results)
 get_proc_address_opengl :: proc(name: string) -> rawptr {
-	return platform_get_proc_address_opengl(cstring(raw_data(name)))
+	return platform_get_proc_address_opengl(strings.clone_to_cstring(name, context.temp_allocator))
 }
 
 @(require_results)
@@ -171,7 +173,7 @@ current_surface_egl :: proc() -> rawptr {return platform_get_current_surface_egl
 
 @(require_results)
 get_proc_address_egl :: proc(name: string) -> rawptr {
-	return platform_get_proc_address_egl(cstring(raw_data(name)))
+	return platform_get_proc_address_egl(strings.clone_to_cstring(name, context.temp_allocator))
 }
 
 @(require_results)
@@ -196,12 +198,26 @@ clone_context_opengl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool)
 	if ctx == nil {return nil, false}
 	clone = new(GL_Context)
 	clone^ = ctx^
+	when ODIN_OS == .Windows {
+		if clone.kind == .WGL {
+			shared := platform_clone_context_opengl(clone)
+			if shared == nil {free(clone); return nil, false}
+			clone^ = shared^
+			free(shared)
+		}
+	}
 	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
 		if clone.kind == .EGL {
 			fixed := linux_clone_egl_context(clone)
 			if fixed == nil {free(clone); return nil, false}
 			clone^ = fixed^
 			free(fixed)
+		} else if clone.kind == .GLX {
+			hints := GL_Hints{share = ctx}
+			shared := x11_create_context_opengl(&hints)
+			if shared == nil {free(clone); return nil, false}
+			clone^ = shared^
+			free(shared)
 		}
 	}
 	return clone, true
@@ -210,6 +226,12 @@ clone_context_opengl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool)
 @(require_results)
 clone_context_egl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool) {
 	if ctx == nil {return nil, false}
+	when ODIN_OS == .Windows {
+		if ctx.kind != .WGL {return nil, false}
+		shared := platform_clone_context_opengl(ctx)
+		if shared == nil {return nil, false}
+		return shared, true
+	}
 	clone = new(GL_Context)
 	clone^ = ctx^
 	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
@@ -218,6 +240,12 @@ clone_context_egl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool) {
 			if fixed == nil {free(clone); return nil, false}
 			clone^ = fixed^
 			free(fixed)
+		} else if clone.kind == .GLX {
+			hints := GL_Hints{share = ctx}
+			shared := x11_create_context_opengl(&hints)
+			if shared == nil {free(clone); return nil, false}
+			clone^ = shared^
+			free(shared)
 		}
 	}
 	return clone, true

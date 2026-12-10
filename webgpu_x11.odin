@@ -51,6 +51,9 @@ load_webgpu :: proc() -> bool {
 	if webgpu_load_attempted {return webgpu_lib != nil}
 	webgpu_load_attempted = true
 	webgpu_lib, _ = dynlib.load_library("libwgpu_native.so")
+	if webgpu_lib == nil {
+		webgpu_lib, _ = dynlib.load_library("libwgpu_native.so.1")
+	}
 	if webgpu_lib == nil {return false}
 	webgpu_create_surface_ptr, _ = dynlib.symbol_address(
 		webgpu_lib,

@@ -91,6 +91,7 @@ _create_window :: proc(
 		info.cur = info.root
 	} else {
 		info.cur.next = win
+		info.cur = win
 	}
 
 	if .OpenGL in flags {
@@ -146,17 +147,23 @@ _window_close :: proc(win: ^Window) {
 
 	platform_window_close(win)
 
-	if info.root == win {
-		info.root = win.next
-		if info.cur == win {info.cur = nil}
-	} else if info.cur == win {
-		cur := info.root
-		for cur.next != nil && cur.next != win {cur = cur.next}
-		info.cur = cur
+	// Callbacks above may destroy win re-entrantly; compare pointers only.
+	{
+		prev: ^Window = nil
+		for node := info.root; node != nil; node = node.next {
+			if node == win {
+				if prev != nil {
+					prev.next = node.next
+				} else {
+					info.root = node.next
+				}
+				if info.cur == win {info.cur = prev != nil ? prev : info.root}
+				info.window_count -= 1
+				break
+			}
+			prev = node
+		}
 	}
-
-
-	info.window_count -= 1
 	debug_report(.Info, .Platform, "a window was freed")
 }
 
@@ -557,7 +564,7 @@ window_set_flags_internal :: proc(win: ^Window, flags, cmp: Window_Flags) {
 	if .Maximize in flags {window_maximize(win)} else if .Maximize in cmp {window_restore(win)}
 	if .Minimize in flags {window_minimize(win)} else if .Minimize in cmp {window_restore(win)}
 	if .Center in flags {window_center(win)}
-	if .CenterCursor in flags {window_move_cursor(win, win.x + win.w / 2, win.y + win.h / 2)}
+	if .CenterCursor in flags {window_move_cursor(win, win.w / 2, win.h / 2)}
 	if .Fullscreen_Exclusive in
 	   flags {window_set_fullscreen(win, .Exclusive)} else if .Fullscreen_Exclusive in cmp {window_set_fullscreen(win, .None)}
 	if .Fullscreen_Borderless in

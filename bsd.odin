@@ -60,7 +60,12 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	return x11_init(class_name, flags)
 }
 
-platform_deinit :: proc() {x11_deinit()}
+platform_deinit :: proc() {
+	x11_deinit()
+	when ODIN_OS == .FreeBSD {
+		freebsd_shutdown_pollers()
+	}
+}
 
 platform_init_keycodes :: proc() {init_keycodes()}
 
@@ -228,6 +233,7 @@ platform_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
 
 platform_poll_events :: proc() {
 	x11_poll_events()
+	poll_gamepad_events()
 }
 
 platform_wait_for_event :: proc(wait_ms: i32) {
@@ -348,6 +354,7 @@ platform_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 
 platform_delete_context_egl :: proc(ctx: ^GL_Context) {
 	debug_report(.Warning, .X11, "EGL is not available on this platform")
+	if ctx != nil {free(ctx)}
 }
 
 platform_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {

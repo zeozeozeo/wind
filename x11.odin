@@ -28,6 +28,11 @@ X11_Atoms :: struct {
 	net_wm_sync_request_counter: xlib.Atom,
 	net_wm_sync_request:         xlib.Atom,
 	atom_pair:                   xlib.Atom,
+	net_wm_ping:                 xlib.Atom,
+	net_active_window:           xlib.Atom,
+	incr:                        xlib.Atom,
+	null_atom:                   xlib.Atom,
+	image_png:                   xlib.Atom,
 	multiple:                    xlib.Atom,
 	targets:                     xlib.Atom,
 	save_targets:                xlib.Atom,
@@ -59,27 +64,61 @@ X11_Atoms :: struct {
 	net_workarea:                xlib.Atom,
 }
 
+X11_Touch_Track :: struct {
+	deviceid: i32,
+	sourceid: i32,
+	id:       u32,
+	win:      ^Window,
+	x, y:     i32,
+}
+
+X11_Pressure_Axis :: struct {
+	axis:       i32,
+	min, max:   f64,
+}
+
+X11_Incr_State :: struct {
+	active:     bool,
+	done:       bool,
+	win:        ^Window,
+	property:   xlib.Atom,
+	expected:   int,
+	actual_type: xlib.Atom,
+	deadline_ns: u64,
+	data:       [dynamic]u8,
+}
+
 X11_Info :: struct {
 	display:           ^xlib.Display,
 	screen:            i32,
 	helper_window:     xlib.Window,
 	atoms:             X11_Atoms,
 	windows:           map[xlib.Window]^Window,
-	x11_source:        xlib.Window,
-	x11_version:       int,
-	x11_format:        xlib.Atom,
-	x11_transfer_type: Transfer_Type,
 	event_wait_stop:   [2]posix.FD,
-	stop_flag:         bool,
+	wait_pipe_ok:      bool,
 	unix_clipboard:    Transfer_Data,
 	hidden_cursor:     xlib.Cursor,
 	blank_cursor:      xlib.Cursor,
 	cursors:           [MOUSE_ICON_COUNT]xlib.Cursor,
 	primary:           ^Monitor_Node,
 	xi_available:      bool,
+	xi_opcode:         i32,
+	xi_minor:          i32,
+	xrr_opcode:        i32,
+	xrr_event_base:    i32,
 	gl_visual:         ^xlib.XVisualInfo,
 	im:                xlib.XIM,
 	egl_display:       rawptr,
+	ctx_refs:          map[^GL_Context]int,
+	touches:           [dynamic]X11_Touch_Track,
+	pressure_axes:     map[i32]X11_Pressure_Axis,
+	sel_notify_property: xlib.Atom,
+	sel_notify_valid:  bool,
+	sel_expect_selection: xlib.Atom,
+	sel_expect_target: xlib.Atom,
+	sel_expect_property: xlib.Atom,
+	incr_clip:         X11_Incr_State,
+	incr_dnd:          X11_Incr_State,
 }
 
 X11_Window :: struct {
@@ -93,6 +132,14 @@ X11_Window :: struct {
 	counter:       XSyncCounter,
 	counter_value: i64,
 	x, y, w, h:    i32,
+	min_w, min_h:  i32,
+	max_w, max_h:  i32,
+	aspect_w, aspect_h: i32,
+	drag_source:   xlib.Window,
+	drag_version:  i32,
+	drag_format:   xlib.Atom,
+	drag_type:     Transfer_Type,
+	externally_destroyed: bool,
 }
 
 X11_Native_Image :: struct {
@@ -165,6 +212,102 @@ set_net_wm_state :: proc(win: ^Window, atom_state: xlib.Atom, on: bool) {
 		{.SubstructureNotify, .SubstructureRedirect},
 		&ev,
 	)
+	xlib.Flush(info.platform.display)
+}
+
+@(private = "file")
+change_cardinal32 :: proc(window: xlib.Window, property: xlib.Atom, value: u32) {
+	v := value
+	xlib.ChangeProperty(
+		info.platform.display,
+		window,
+		property,
+		xlib.XA_CARDINAL,
+		32,
+		xlib.PropModeReplace,
+		&v,
+		1,
+	)
+}
+
+@(private = "file")
+ensure_wait_pipe :: proc() -> bool {
+	p := &info.platform
+	if p.wait_pipe_ok {return true}
+	if posix.pipe(&p.event_wait_stop) != nil {return false}
+	p.wait_pipe_ok = true
+	return true
+}
+
+x11_ctx_ref_add :: proc(ctx: ^GL_Context) {
+	p := &info.platform
+	if ctx == nil {return}
+	if p.ctx_refs == nil {p.ctx_refs = make(map[^GL_Context]int)}
+	p.ctx_refs[ctx] = p.ctx_refs[ctx] + 1
+}
+
+x11_ctx_ref_release :: proc(ctx: ^GL_Context) -> bool {
+	p := &info.platform
+	if ctx == nil || p.ctx_refs == nil {return false}
+	n, ok := p.ctx_refs[ctx]
+	if !ok {return false}
+	if n <= 1 {
+		delete_key(&p.ctx_refs, ctx)
+		return true
+	}
+	p.ctx_refs[ctx] = n - 1
+	return false
+}
+
+x11_ctx_ref_drop :: proc(ctx: ^GL_Context) {
+	p := &info.platform
+	if ctx != nil && p.ctx_refs != nil {delete_key(&p.ctx_refs, ctx)}
+}
+
+x11_ctx_clear_windows :: proc(ctx: ^GL_Context) {
+	if ctx == nil {return}
+	for w := info.root; w != nil; w = w.next {
+		if w.src.gl_context == ctx {w.src.gl_context = nil}
+	}
+}
+
+x11_destroy_gl_context_obj :: proc(ctx: ^GL_Context) {
+	if ctx == nil {return}
+	when ODIN_OS == .Linux {
+		if ctx.kind == .EGL {
+			x11_destroy_egl_context(ctx)
+			free(ctx)
+			return
+		}
+	}
+	d := info.platform.display
+	if d != nil && ctx.ctx != nil {
+		if GetCurrentContext() == ctx.ctx {
+			MakeCurrent(d, GLX_Drawable(0), GLX_Context(nil))
+		}
+		DestroyContext(d, ctx.ctx)
+	}
+	free(ctx)
+}
+
+x11_release_ctx :: proc(ctx: ^GL_Context, detach_win: ^Window = nil) {
+	if ctx == nil {return}
+	when ODIN_OS == .Linux {
+		if ctx.kind == .EGL && detach_win != nil {
+			x11_egl_detach_from(ctx, detach_win)
+		}
+	}
+	if x11_ctx_ref_release(ctx) {
+		x11_destroy_gl_context_obj(ctx)
+	}
+}
+
+x11_release_window_context :: proc(win: ^Window) {
+	if win == nil {return}
+	ctx := win.src.gl_context
+	if ctx == nil {return}
+	win.src.gl_context = nil
+	x11_release_ctx(ctx, win)
 }
 
 @(private = "file")
@@ -186,6 +329,7 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	xlib.InitThreads()
 	p.display = xlib.OpenDisplay(nil)
 	if p.display == nil {return -1}
+	xlib.SetErrorHandler(x_error_handler)
 
 	p.screen = xlib.DefaultScreen(p.display)
 
@@ -200,6 +344,11 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	a.net_wm_sync_request_counter = atom("_NET_WM_SYNC_REQUEST_COUNTER")
 	a.net_wm_sync_request = atom("_NET_WM_SYNC_REQUEST")
 	a.atom_pair = atom("ATOM_PAIR")
+	a.net_wm_ping = atom("_NET_WM_PING")
+	a.net_active_window = atom("_NET_ACTIVE_WINDOW")
+	a.incr = atom("INCR")
+	a.null_atom = atom("NULL")
+	a.image_png = atom("image/png")
 	a.multiple = atom("MULTIPLE")
 	a.targets = atom("TARGETS")
 	a.save_targets = atom("SAVE_TARGETS")
@@ -230,12 +379,8 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	a.net_wm_demands_attention = atom("_NET_WM_DEMANDS_ATTENTION")
 	a.net_workarea = atom("_NET_WORKAREA")
 
-	p.hidden_cursor = xlib.CreateFontCursor(p.display, .XC_X_cursor)
+	p.hidden_cursor = x11_create_blank_cursor(p.display)
 	p.blank_cursor = p.hidden_cursor
-	for icon in Cursor_Shape {
-		if icon == .Count {continue}
-		p.cursors[u8(icon)] = xlib.CreateFontCursor(p.display, cursor_shape(icon))
-	}
 
 	wa: xlib.XSetWindowAttributes
 	wa.event_mask = {.PropertyChange}
@@ -253,22 +398,96 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 		{.CWEventMask},
 		&wa,
 	)
-	if p.helper_window == 0 {return -1}
+	if p.helper_window == 0 {
+		x11_deinit()
+		return -1
+	}
 
 	p.windows = make(map[xlib.Window]^Window)
+	p.touches = make([dynamic]X11_Touch_Track)
+	p.pressure_axes = make(map[i32]X11_Pressure_Axis)
+	p.ctx_refs = make(map[^GL_Context]int)
 
-	xlib.SetErrorHandler(x_error_handler)
-	major, minor: i32 = 2, 0
+	{
+		op, evb, errb: i32
+		if xlib.QueryExtension(p.display, "XInputExtension", &op, &evb, &errb) != false {
+			p.xi_opcode = op
+		}
+	}
+	// XI 2.2 is the first version with touch events; fall back to 2.0
+	// (raw motion still works there) on older servers.
+	major, minor: i32 = 2, 2
 	if xlib.XIQueryVersion(p.display, &major, &minor) == .Success {
 		p.xi_available = true
+		p.xi_minor = minor
+	} else {
+		major, minor = 2, 0
+		if xlib.XIQueryVersion(p.display, &major, &minor) == .Success {
+			p.xi_available = true
+			p.xi_minor = minor
+		}
+	}
+
+	ev_base, err_base: i32
+	if xlib.QueryExtension(p.display, "RANDR", &p.xrr_opcode, &ev_base, &err_base) != false {
+		p.xrr_event_base = ev_base
+		SelectInput(p.display, xlib.DefaultRootWindow(p.display), 1 | 2 | 4 | 8 | 64)
+	} else {
+		p.xrr_opcode = 0
+		p.xrr_event_base = 0
+	}
+
+	if p.xi_available {
+		mask: [(i32(xlib.XIEventType.HierarchyChanged) / 8) + 1]u8
+		xlib.XISetMask(&mask[0], .HierarchyChanged)
+		em := xlib.XIEventMask{deviceid = xlib.XIAllDevices, mask_len = i32(len(mask)), mask = &mask[0]}
+		xlib.XISelectEvents(p.display, xlib.DefaultRootWindow(p.display), &em, 1)
 	}
 
 	xlib.SetLocaleModifiers("")
 	p.im = xlib.OpenIM(p.display, nil, nil, nil)
 	xlib.Sync(p.display, false)
 
-	posix.pipe(&p.event_wait_stop)
+	if !ensure_wait_pipe() {
+		x11_deinit()
+		return -1
+	}
 	return 0
+}
+
+@(private = "file")
+x11_create_blank_cursor :: proc(d: ^xlib.Display) -> xlib.Cursor {
+	root := xlib.DefaultRootWindow(d)
+	src := xlib.CreatePixmap(d, xlib.Drawable(root), 1, 1, 1)
+	mask := xlib.CreatePixmap(d, xlib.Drawable(root), 1, 1, 1)
+	if src == 0 || mask == 0 {
+		if src != 0 {xlib.FreePixmap(d, src)}
+		if mask != 0 {xlib.FreePixmap(d, mask)}
+		debug_report(.Warning, .X11, "failed to create hidden cursor pixmaps; using default cursor")
+		return xlib.CreateFontCursor(d, .XC_left_ptr)
+	}
+	gc := xlib.CreateGC(d, xlib.Drawable(mask), {}, nil)
+	if gc == nil {
+		xlib.FreePixmap(d, src)
+		xlib.FreePixmap(d, mask)
+		debug_report(.Warning, .X11, "failed to create hidden cursor GC; using default cursor")
+		return xlib.CreateFontCursor(d, .XC_left_ptr)
+	}
+	xlib.SetForeground(d, gc, 0)
+	xlib.FillRectangle(d, xlib.Drawable(mask), gc, 0, 0, 1, 1)
+	xlib.FreeGC(d, gc)
+	fg: xlib.XColor
+	// The vendor binding declares the color arguments by value; C takes pointers.
+	create_pixmap_cursor := (proc "c" (display: ^xlib.Display, src: xlib.Pixmap, mask: xlib.Pixmap, fg: ^xlib.XColor, bg: ^xlib.XColor, x: u32, y: u32) -> xlib.Cursor)(rawptr(xlib.CreatePixmapCursor))
+	bg: xlib.XColor
+	cursor := create_pixmap_cursor(d, src, mask, &fg, &bg, 0, 0)
+	xlib.FreePixmap(d, src)
+	xlib.FreePixmap(d, mask)
+	if cursor == 0 {
+		debug_report(.Warning, .X11, "failed to create hidden cursor; using default cursor")
+		return xlib.CreateFontCursor(d, .XC_left_ptr)
+	}
+	return cursor
 }
 
 @(private = "file")
@@ -326,11 +545,23 @@ x11_deinit :: proc() {
 		p.im = nil
 	}
 
+	if p.wait_pipe_ok {
+		posix.close(p.event_wait_stop[0])
+		posix.close(p.event_wait_stop[1])
+		p.event_wait_stop = {}
+		p.wait_pipe_ok = false
+	}
+
 	if p.display != nil {
 		if p.hidden_cursor !=
 		   0 {xlib.FreeCursor(p.display, p.hidden_cursor); p.hidden_cursor = 0}
+		p.blank_cursor = 0
 		if p.helper_window != 0 {
 			xlib.DestroyWindow(p.display, p.helper_window)
+			p.helper_window = 0
+		}
+		when ODIN_OS == .Linux {
+			x11_terminate_egl_display(p)
 		}
 		xlib.CloseDisplay(p.display)
 		p.display = nil
@@ -338,7 +569,261 @@ x11_deinit :: proc() {
 
 	destroy_transfer_data(p.unix_clipboard)
 	p.unix_clipboard = {}
-	if p.windows != nil {delete(p.windows)}
+	if p.windows != nil {delete(p.windows); p.windows = nil}
+	if p.touches != nil {delete(p.touches); p.touches = nil}
+	if p.pressure_axes != nil {delete(p.pressure_axes); p.pressure_axes = nil}
+	if p.ctx_refs != nil {delete(p.ctx_refs); p.ctx_refs = nil}
+	x11_incr_reset()
+	p.gl_visual = nil
+	p.xi_available = false
+	p.xi_opcode = 0
+	p.xi_minor = 0
+	p.xrr_opcode = 0
+	p.xrr_event_base = 0
+}
+
+// ---------------------------------------------------------------------------
+// Touch (XInput2)
+// ---------------------------------------------------------------------------
+
+XI_Device_Event :: struct {
+	type:       xlib.EventType,
+	serial:     u64,
+	send_event: b32,
+	display:    ^xlib.Display,
+	extension:  i32,
+	evtype:     xlib.XIEventType,
+	time:       xlib.Time,
+	deviceid:   i32,
+	sourceid:   i32,
+	detail:     i32,
+	root:       xlib.Window,
+	event:      xlib.Window,
+	child:      xlib.Window,
+	root_x:     f64,
+	root_y:     f64,
+	event_x:    f64,
+	event_y:    f64,
+	flags:      i32,
+	buttons:    XI_Button_State,
+	valuators:  xlib.XIValuatorState,
+	mods:       XI_Modifier_State,
+	group:      XI_Modifier_State,
+}
+
+XI_Button_State :: struct {
+	mask_len: i32,
+	mask:     [^]u8,
+}
+
+XI_Modifier_State :: struct {
+	base, latched, locked, effective: i32,
+}
+
+XI_Hierarchy_Info :: struct {
+	deviceid, attachment, use: i32,
+	enabled: b32,
+	flags:   i32,
+}
+
+XI_Hierarchy_Event :: struct {
+	type:       xlib.EventType,
+	serial:     u64,
+	send_event: b32,
+	display:    ^xlib.Display,
+	extension:  i32,
+	evtype:     xlib.XIEventType,
+	time:       xlib.Time,
+	flags:      i32,
+	num_info:   i32,
+	info:       [^]XI_Hierarchy_Info,
+}
+
+XI_Any_Class_Info :: struct {
+	type:     i32,
+	sourceid: i32,
+}
+
+XI_Valuator_Class_Info :: struct {
+	type:     i32,
+	sourceid: i32,
+	number:   i32,
+	label:    xlib.Atom,
+	min:      f64,
+	max:      f64,
+	value:    f64,
+	resolution: i32,
+	mode:     i32,
+}
+
+XI_Device_Info :: struct {
+	deviceid:    i32,
+	name:        cstring,
+	use:         i32,
+	attachment:  i32,
+	enabled:     b32,
+	num_classes: i32,
+	classes:     [^][^]XI_Any_Class_Info,
+}
+
+foreign import xi "system:Xi"
+
+@(default_calling_convention = "c", link_prefix = "XI")
+foreign xi {
+	QueryDevice :: proc(display: ^xlib.Display, deviceid: i32, ndevices: ^i32) -> [^]XI_Device_Info ---
+	FreeDeviceInfo :: proc(info: [^]XI_Device_Info) ---
+}
+
+@(private = "file")
+x11_touch_find :: proc(deviceid, sourceid: i32, id: u32) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.touches) {
+		t := p.touches[i]
+		if t.deviceid == deviceid && t.sourceid == sourceid && t.id == id {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+x11_press_axis :: proc(sourceid: i32) -> X11_Pressure_Axis {
+	p := &info.platform
+	if p.pressure_axes != nil {
+		if ax, ok := p.pressure_axes[sourceid]; ok {return ax}
+	}
+	ax := X11_Pressure_Axis{axis = -1}
+	if p.display != nil && p.xi_available && sourceid != 0 {
+		n: i32
+		devs := QueryDevice(p.display, sourceid, &n)
+		if devs != nil {
+			defer FreeDeviceInfo(devs)
+			for di in 0 ..< int(n) {
+				dev := &devs[di]
+				if dev.deviceid != sourceid {continue}
+				for ci in 0 ..< int(dev.num_classes) {
+					cls := dev.classes[ci]
+					if cls == nil || cls[0].type != 2 {continue}
+					vc := (^XI_Valuator_Class_Info)(rawptr(cls))
+					if vc.label == 0 {continue}
+					name := xlib.GetAtomName(p.display, vc.label)
+					if name == nil {continue}
+					s := string(name)
+					lower_has := strings.contains(s, "ressure")
+					xlib.Free(rawptr(name))
+					if lower_has {
+						ax = {axis = vc.number, min = vc.min, max = vc.max}
+						break
+					}
+				}
+				break
+			}
+		}
+	}
+	if p.pressure_axes != nil {p.pressure_axes[sourceid] = ax}
+	return ax
+}
+
+@(private = "file")
+x11_touch_pressure :: proc(ev: ^XI_Device_Event) -> f32 {
+	ax := x11_press_axis(ev.sourceid)
+	if ax.axis < 0 || ev.valuators.mask == nil || ev.valuators.values == nil {return 1}
+	idx := 0
+	for num in 0 ..< int(ev.valuators.mask_len) * 8 {
+		if !xlib.XIMaskIsSet(ev.valuators.mask, i32(num)) {continue}
+		if num == int(ax.axis) {
+			v := ev.valuators.values[idx]
+			if ax.max > ax.min {
+				return f32(clamp((v - ax.min) / (ax.max - ax.min), 0, 1))
+			}
+			if v <= 1 {return f32(clamp(v, 0, 1))}
+			return f32(clamp(v / 255, 0, 1))
+		}
+		idx += 1
+	}
+	return 1
+}
+
+@(private = "file")
+x11_window_linked :: proc(win: ^Window) -> bool {
+	for w := info.root; w != nil; w = w.next {
+		if w == win {return true}
+	}
+	return false
+}
+
+@(private = "file")
+x11_cancel_touches :: proc(match_win: ^Window = nil, match_device: i32 = 0, use_device: bool = false) {
+	p := &info.platform
+	for {
+		found := -1
+		for i := len(p.touches) - 1; i >= 0; i -= 1 {
+			t := p.touches[i]
+			if match_win != nil && t.win != match_win {continue}
+			if use_device && t.sourceid != match_device && t.deviceid != match_device {continue}
+			found = i
+			break
+		}
+		if found < 0 {return}
+		t := p.touches[found]
+		ordered_remove(&p.touches, found)
+		if t.win != nil {touch_callback(t.win, t.id, t.x, t.y, 0, .Cancel)}
+	}
+}
+
+@(private = "file")
+x11_handle_touch :: proc(ev: ^XI_Device_Event) {
+	p := &info.platform
+	win := p.windows[ev.event]
+	if win == nil {return}
+	id := u32(ev.detail)
+	x := i32(ev.event_x)
+	y := i32(ev.event_y)
+	index := x11_touch_find(ev.deviceid, ev.sourceid, id)
+	#partial switch ev.evtype {
+	case .TouchBegin:
+		if index >= 0 {
+			old := p.touches[index]
+			ordered_remove(&p.touches, index)
+			if old.win != nil {touch_callback(old.win, old.id, old.x, old.y, 0, .Cancel)}
+			if p.windows[ev.event] != win {return}
+		}
+		if p.touches != nil {append(&p.touches, X11_Touch_Track{ev.deviceid, ev.sourceid, id, win, x, y})}
+		touch_callback(win, id, x, y, x11_touch_pressure(ev), .Down)
+	case .TouchUpdate:
+		if index < 0 {return}
+		t := p.touches[index]
+		p.touches[index].x, p.touches[index].y = x, y
+		if t.win != nil {touch_callback(t.win, id, x, y, x11_touch_pressure(ev), .Move)}
+	case .TouchEnd:
+		if index < 0 {return}
+		t := p.touches[index]
+		ordered_remove(&p.touches, index)
+		if t.win != nil {touch_callback(t.win, t.id, x, y, 0, .Up)}
+	case:
+	}
+}
+
+@(private = "file")
+x11_handle_hierarchy :: proc(ev: ^XI_Hierarchy_Event) {
+	p := &info.platform
+	if ev.info == nil {return}
+	for i in 0 ..< int(ev.num_info) {
+		inf := &ev.info[i]
+		if p.pressure_axes != nil {delete_key(&p.pressure_axes, inf.deviceid)}
+		if (inf.flags & ((1 << 1) | (1 << 3) | (1 << 7))) == 0 {continue}
+		x11_cancel_touches(match_device = inf.deviceid, use_device = true)
+	}
+}
+
+@(private = "file")
+x11_select_touch :: proc(win: ^Window) {
+	p := &info.platform
+	if !p.xi_available || p.xi_minor < 2 || p.display == nil || win.src.window == 0 {return}
+	mask: [(i32(xlib.XIEventType.TouchEnd) / 8) + 1]u8
+	xlib.XISetMask(&mask[0], .TouchBegin)
+	xlib.XISetMask(&mask[0], .TouchUpdate)
+	xlib.XISetMask(&mask[0], .TouchEnd)
+	em := xlib.XIEventMask{deviceid = xlib.XIAllMasterDevices, mask_len = i32(len(mask)), mask = &mask[0]}
+	xlib.XISelectEvents(p.display, win.src.window, &em, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +833,7 @@ x11_deinit :: proc() {
 x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Window {
 	p := &info.platform
 	d := p.display
+	if d == nil {return nil}
 
 	depth := xlib.DefaultDepth(d, p.screen)
 	visual := xlib.DefaultVisual(d, p.screen)
@@ -389,8 +875,8 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 		root,
 		win.x,
 		win.y,
-		u32(win.w),
-		u32(win.h),
+		u32(max(win.w, 1)),
+		u32(max(win.h, 1)),
 		0,
 		depth,
 		.InputOutput,
@@ -398,7 +884,15 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 		{.CWBorderPixel, .CWColormap, .CWEventMask},
 		&swa,
 	)
-	if win.src.window == 0 {return nil}
+	if win.src.window == 0 {
+		if win.src.colormap != 0 {xlib.FreeColormap(d, win.src.colormap); win.src.colormap = 0}
+		if win.src.visual != nil {
+			if p.gl_visual == win.src.visual {p.gl_visual = nil}
+			xlib.Free(win.src.visual)
+			win.src.visual = nil
+		}
+		return nil
+	}
 	win.src.x, win.src.y, win.src.w, win.src.h = win.x, win.y, win.w, win.h
 
 	p.windows[win.src.window] = win
@@ -427,9 +921,10 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 	xlib.SetWMHints(d, win.src.window, &wm_hints)
 
 	xlib.SelectInput(d, win.src.window, swa.event_mask)
+	x11_select_touch(win)
 	if ADVANCED_SMOOTH_RESIZE {
-		protocols := [2]xlib.Atom{p.atoms.net_wm_sync_request, p.atoms.wm_delete_window}
-		xlib.SetWMProtocols(d, win.src.window, &protocols[0], 2)
+		protocols := [3]xlib.Atom{p.atoms.net_wm_sync_request, p.atoms.wm_delete_window, p.atoms.net_wm_ping}
+		xlib.SetWMProtocols(d, win.src.window, &protocols[0], 3)
 
 		value: XSyncValue
 		SyncIntToValue(&value, 0)
@@ -445,20 +940,20 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 			1,
 		)
 	} else {
-		protocols := [1]xlib.Atom{p.atoms.wm_delete_window}
-		xlib.SetWMProtocols(d, win.src.window, &protocols[0], 1)
+		protocols := [2]xlib.Atom{p.atoms.wm_delete_window, p.atoms.net_wm_ping}
+		xlib.SetWMProtocols(d, win.src.window, &protocols[0], 2)
 	}
 
 	window_set_title(win, name)
 	xlib.MoveWindow(d, win.src.window, win.x, win.y)
 
 	if .Allow_DND in flags {
-		version: u8 = 5
+		version: u32 = 5
 		xlib.ChangeProperty(
 			d,
 			win.src.window,
 			p.atoms.xdnd_aware,
-			xlib.Atom(4),
+			xlib.XA_ATOM,
 			32,
 			xlib.PropModeReplace,
 			&version,
@@ -475,83 +970,116 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 
 x11_window_close :: proc(win: ^Window) {
 	p := &info.platform
-	if win.src.gl_context != nil {
-		when ODIN_OS == .Linux {
-			if win.src.gl_context.kind == .EGL {
-				x11_destroy_egl_context(win.src.gl_context)
-				free(win.src.gl_context)
-				win.src.gl_context = nil
-			}
-		}
-		if win.src.gl_context != nil {
-			if win.src.gl_context.ctx != nil {
-				MakeCurrent(p.display, GLX_Drawable(0), GLX_Context(nil))
-				DestroyContext(p.display, win.src.gl_context.ctx)
-			}
-			free(win.src.gl_context)
-			win.src.gl_context = nil
-		}
+	if win == nil {return}
+	xid := win.src.window
+	gc := win.src.gc
+	ic := win.src.ic
+	cmap := win.src.colormap
+	visual := win.src.visual
+	counter := win.src.counter
+	ctx := win.src.gl_context
+	ext_destroyed := win.src.externally_destroyed
+	drag_src := win.src.drag_source
+	drag_ver := win.src.drag_version
+	incr_abandoned := p.incr_dnd.active && p.incr_dnd.win == win
+	win.src.window = 0
+	win.src.gc = nil
+	win.src.ic = nil
+	win.src.colormap = 0
+	win.src.visual = nil
+	win.src.counter = 0
+	win.src.gl_context = nil
+	if p.windows != nil && xid != 0 {delete_key(&p.windows, xid)}
+	if incr_abandoned {
+		x11_incr_reset_slot(&p.incr_dnd)
+		x11_send_xdnd_finished_ids(drag_src, xid, drag_ver, false)
 	}
-	delete_key(&p.windows, win.src.window)
-	if win.src.gc != nil {xlib.FreeGC(p.display, win.src.gc)}
-	if win.src.window != 0 {xlib.DestroyWindow(p.display, win.src.window)}
-	if win.src.colormap != 0 {xlib.FreeColormap(p.display, win.src.colormap)}
-	if win.src.visual != nil {xlib.Free(win.src.visual)}
+	x11_cancel_touches(match_win = win)
+	if ctx != nil {x11_release_ctx(ctx, win)}
+	if p.display == nil {
+		if visual != nil {
+			if p.gl_visual == visual {p.gl_visual = nil}
+			xlib.Free(visual)
+		}
+		return
+	}
+	if ic != nil && !ext_destroyed {p_DestroyIC(ic)}
+	if counter != 0 {SyncDestroyCounter(p.display, counter)}
+	if gc != nil {xlib.FreeGC(p.display, gc)}
+	if xid != 0 && !ext_destroyed {xlib.DestroyWindow(p.display, xid)}
+	if cmap != 0 {xlib.FreeColormap(p.display, cmap)}
+	if visual != nil {
+		if p.gl_visual == visual {p.gl_visual = nil}
+		xlib.Free(visual)
+	}
+	xlib.Flush(p.display)
 }
 
 x11_window_show :: proc(win: ^Window) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	xlib.MapRaised(info.platform.display, win.src.window)
 	xlib.Flush(info.platform.display)
 }
 
 x11_window_hide :: proc(win: ^Window) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	xlib.UnmapWindow(info.platform.display, win.src.window)
 	xlib.Flush(info.platform.display)
 }
 
 x11_window_move :: proc(win: ^Window, x, y: i32) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	xlib.MoveWindow(info.platform.display, win.src.window, x, y)
 	xlib.Flush(info.platform.display)
 }
 
-x11_window_resize :: proc(win: ^Window, w, h: i32) {
-	if !x11_window_is_hidden(win) {
-		xlib.ResizeWindow(info.platform.display, win.src.window, u32(w), u32(h))
+@(private = "file")
+x11_apply_size_hints_ex :: proc(win: ^Window, min_w, min_h, max_w, max_h: i32) {
+	if info.platform.display == nil || win.src.window == 0 {return}
+	sh: xlib.XSizeHints
+	if min_w > 0 || min_h > 0 {
+		sh.flags += {.PMinSize}
+		sh.min_width, sh.min_height = min_w, min_h
 	}
+	if max_w > 0 || max_h > 0 {
+		sh.flags += {.PMaxSize}
+		sh.max_width, sh.max_height = max_w, max_h
+	}
+	if win.src.aspect_w > 0 && win.src.aspect_h > 0 {
+		sh.flags += {.PAspect}
+		sh.min_aspect = {win.src.aspect_w, win.src.aspect_h}
+		sh.max_aspect = {win.src.aspect_w, win.src.aspect_h}
+	}
+	xlib.SetWMSizeHints(info.platform.display, win.src.window, &sh, xlib.XA_WM_NORMAL_HINTS)
+	xlib.Flush(info.platform.display)
+}
+
+@(private = "file")
+x11_apply_size_hints :: proc(win: ^Window) {
+	x11_apply_size_hints_ex(win, win.src.min_w, win.src.min_h, win.src.max_w, win.src.max_h)
+}
+
+x11_window_resize :: proc(win: ^Window, w, h: i32) {
+	if info.platform.display == nil || win.src.window == 0 {return}
+	xlib.ResizeWindow(info.platform.display, win.src.window, u32(max(w, 1)), u32(max(h, 1)))
 	if .NoResize in win.internal.flags {
-		sh: xlib.XSizeHints
-		sh.flags = {.PMinSize, .PMaxSize}
-		sh.min_width = w; sh.max_width = w
-		sh.min_height = h; sh.max_height = h
-		xlib.SetWMSizeHints(
-			info.platform.display,
-			win.src.window,
-			&sh,
-			xlib.XA_WM_NORMAL_HINTS,
-		)
+		x11_apply_size_hints_ex(win, w, h, w, h)
 	}
 }
 
 x11_window_set_aspect_ratio :: proc(win: ^Window, w, h: i32) {
-	sh: xlib.XSizeHints
-	sh.flags = {.PAspect}
-	sh.min_aspect = {w, h}
-	sh.max_aspect = {w, h}
-	xlib.SetWMSizeHints(info.platform.display, win.src.window, &sh, xlib.XA_WM_NORMAL_HINTS)
+	win.src.aspect_w, win.src.aspect_h = w, h
+	x11_apply_size_hints(win)
 }
 
 x11_window_set_min_size :: proc(win: ^Window, w, h: i32) {
-	sh: xlib.XSizeHints
-	sh.flags = {.PMinSize}
-	sh.min_width, sh.min_height = w, h
-	xlib.SetWMSizeHints(info.platform.display, win.src.window, &sh, xlib.XA_WM_NORMAL_HINTS)
+	win.src.min_w, win.src.min_h = w, h
+	x11_apply_size_hints(win)
 }
 
 x11_window_set_max_size :: proc(win: ^Window, w, h: i32) {
-	sh: xlib.XSizeHints
-	sh.flags = {.PMaxSize}
-	sh.max_width, sh.max_height = w, h
-	xlib.SetWMSizeHints(info.platform.display, win.src.window, &sh, xlib.XA_WM_NORMAL_HINTS)
+	win.src.max_w, win.src.max_h = w, h
+	x11_apply_size_hints(win)
 }
 
 x11_window_maximize :: proc(win: ^Window) {
@@ -568,39 +1096,46 @@ x11_window_minimize :: proc(win: ^Window) {
 }
 
 x11_window_restore :: proc(win: ^Window) {
+	d := info.platform.display
+	if d == nil || win.src.window == 0 {return}
 	toggle_maximized(win, false)
-	xlib.Flush(info.platform.display)
+	if x11_window_is_minimized(win) {
+		xlib.MapWindow(d, win.src.window)
+	}
+	xlib.Flush(d)
 }
 
 x11_window_focus :: proc(win: ^Window) {
 	d := info.platform.display
-	attr: xlib.XWindowAttributes
-	xlib.GetWindowAttributes(d, win.src.window, &attr)
-	if attr.map_state != .IsViewable {return}
+	if d == nil || win.src.window == 0 {return}
+	ev: xlib.XEvent
+	ev.xclient.type = .ClientMessage
+	ev.xclient.send_event = true
+	ev.xclient.window = win.src.window
+	ev.xclient.message_type = info.platform.atoms.net_active_window
+	ev.xclient.format = 32
+	ev.xclient.data.l[0] = 1
+	xlib.SendEvent(d, xlib.DefaultRootWindow(d), false, {.SubstructureNotify, .SubstructureRedirect}, &ev)
 	xlib.SetInputFocus(d, win.src.window, .RevertToPointerRoot, xlib.Time(xlib.CurrentTime))
 	xlib.Flush(d)
 }
 
 x11_window_raise :: proc(win: ^Window) {
-	xlib.MapRaised(info.platform.display, win.src.window)
-	x11_window_set_fullscreen(win, window_is_fullscreen(win))
+	if info.platform.display == nil || win.src.window == 0 {return}
+	xlib.RaiseWindow(info.platform.display, win.src.window)
+	if window_is_fullscreen(win) {
+		x11_window_set_fullscreen(win, true)
+	}
+	xlib.Flush(info.platform.display)
 }
 
 x11_window_set_fullscreen :: proc(win: ^Window, fullscreen: bool) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	xlib.RaiseWindow(info.platform.display, win.src.window)
 	set_net_wm_state(win, info.platform.atoms.net_wm_state_fullscreen, fullscreen)
 	if .Translucent not_in win.internal.flags {
-		value: u8 = fullscreen ? 1 : 0
-		xlib.ChangeProperty(
-			info.platform.display,
-			win.src.window,
-			info.platform.atoms.net_wm_bypass_compositor,
-			xlib.XA_CARDINAL,
-			32,
-			xlib.PropModeReplace,
-			&value,
-			1,
-		)
+		change_cardinal32(win.src.window, info.platform.atoms.net_wm_bypass_compositor, fullscreen ? 1 : 0)
+		xlib.Flush(info.platform.display)
 	}
 }
 
@@ -609,20 +1144,13 @@ x11_window_set_floating :: proc(win: ^Window, floating: bool) {
 }
 
 x11_window_set_opacity :: proc(win: ^Window, opacity: u8) {
-	value := u32(0xffffffff * (u32(opacity) / 255))
-	xlib.ChangeProperty(
-		info.platform.display,
-		win.src.window,
-		info.platform.atoms.net_wm_window_opacity,
-		xlib.XA_CARDINAL,
-		32,
-		xlib.PropModeReplace,
-		&value,
-		1,
-	)
+	if info.platform.display == nil || win.src.window == 0 {return}
+	change_cardinal32(win.src.window, info.platform.atoms.net_wm_window_opacity, u32(opacity) * 0x01010101)
+	xlib.Flush(info.platform.display)
 }
 
 x11_window_set_border :: proc(win: ^Window, border: bool) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	hints: struct {
 		flags, functions, decorations: c.ulong,
 		input_mode:                    c.long,
@@ -640,10 +1168,12 @@ x11_window_set_border :: proc(win: ^Window, border: bool) {
 		&hints,
 		i32(size_of(hints) / size_of(c.ulong)),
 	)
+	xlib.Flush(info.platform.display)
 }
 
 x11_window_set_title :: proc(win: ^Window, name: string) {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return}
 	n := strings.clone_to_cstring(name, context.temp_allocator)
 	xlib.StoreName(d, win.src.window, n)
 	xlib.ChangeProperty(
@@ -659,23 +1189,43 @@ x11_window_set_title :: proc(win: ^Window, name: string) {
 }
 
 x11_window_set_dnd :: proc(win: ^Window, allow: bool) {
-	version: u8 = allow ? 5 : 0
-	xlib.ChangeProperty(
-		info.platform.display,
-		win.src.window,
-		info.platform.atoms.xdnd_aware,
-		xlib.Atom(4),
-		32,
-		xlib.PropModeReplace,
-		&version,
-		1,
-	)
+	p := &info.platform
+	if p.display == nil || win.src.window == 0 {return}
+	if allow {
+		version: u32 = 5
+		xlib.ChangeProperty(
+			p.display,
+			win.src.window,
+			p.atoms.xdnd_aware,
+			xlib.XA_ATOM,
+			32,
+			xlib.PropModeReplace,
+			&version,
+			1,
+		)
+	} else {
+		xlib.DeleteProperty(p.display, win.src.window, p.atoms.xdnd_aware)
+		if p.incr_dnd.active && p.incr_dnd.win == win {
+			x11_send_xdnd_finished(win, false)
+			x11_incr_reset_slot(&p.incr_dnd)
+		}
+		win.src.drag_source = 0
+		win.src.drag_format = 0
+		win.src.drag_version = 0
+		win.src.drag_type = .None
+	}
+	xlib.Flush(p.display)
 }
 
 x11_window_set_mouse_passthrough :: proc(win: ^Window, passthrough: bool) {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return}
 	if passthrough {
 		region := xlib.CreateRegion()
+		if region == nil {
+			xlib.Flush(d)
+			return
+		}
 		ShapeCombineRegion(
 			d,
 			win.src.window,
@@ -702,7 +1252,10 @@ x11_window_set_icon_ex :: proc(
 	type: Icon_Flags,
 ) -> bool {
 	if data == nil || w <= 0 || h <= 0 {return false}
-	count := uint(w * h)
+	if info.platform.display == nil || win.src.window == 0 {return false}
+	ch := int(layout(format).channels)
+	if ch == 0 || i64(len(data)) < i64(w) * i64(h) * i64(ch) {return false}
+	count := uint(w) * uint(h)
 	icon := make([]u32, count + 2)
 	defer delete(icon)
 	icon[0] = u32(w)
@@ -731,7 +1284,7 @@ x11_window_set_icon_ex :: proc(
 
 
 x11_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
-	if mouse == nil {return false}
+	if mouse == nil || win == nil || info.platform.display == nil || win.src.window == 0 {return false}
 	xlib.DefineCursor(info.platform.display, win.src.window, xlib.Cursor(mouse^))
 	xlib.Flush(info.platform.display)
 	return true
@@ -740,13 +1293,19 @@ x11_window_set_cursor :: proc(win: ^Window, mouse: ^Cursor) -> bool {
 x11_create_cursor_standard :: proc(icon: Cursor_Shape) -> ^Cursor {
 	i := icon
 	if i == .Count {i = .Normal}
+	if info.platform.display == nil {return nil}
+	handle := xlib.CreateFontCursor(info.platform.display, cursor_shape(i))
+	if handle == 0 {return nil}
 	m := new(Cursor)
-	m^ = Cursor(info.platform.cursors[u8(i)])
+	m^ = Cursor(handle)
 	return m
 }
 
 x11_create_cursor :: proc(data: []u8, w, h: i32, format: Format) -> ^Cursor {
 	if data == nil || w <= 0 || h <= 0 {return nil}
+	if info.platform.display == nil {return nil}
+	ch := int(layout(format).channels)
+	if ch == 0 || i64(len(data)) < i64(w) * i64(h) * i64(ch) {return nil}
 	img := xlib.cursorImageCreate(w, h)
 	if img == nil {return nil}
 	defer xlib.cursorImageDestroy(img)
@@ -774,53 +1333,69 @@ x11_create_cursor :: proc(data: []u8, w, h: i32, format: Format) -> ^Cursor {
 
 x11_free_cursor :: proc(mouse: ^Cursor) {
 	if mouse == nil || info.platform.display == nil {return}
-	xlib.FreeCursor(info.platform.display, xlib.Cursor(mouse^))
+	handle := xlib.Cursor(mouse^)
+	if handle != 0 {xlib.FreeCursor(info.platform.display, handle)}
 }
 
 x11_window_move_cursor :: proc(win: ^Window, x, y: i32) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	xlib.WarpPointer(info.platform.display, xlib.Window(0), win.src.window, 0, 0, 0, 0, x, y)
 	xlib.Flush(info.platform.display)
 }
 
 x11_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return}
 	if show {
-		xlib.UndefineCursor(d, win.src.window)
-	} else {
+		if win.internal.mouse != nil && uintptr(win.internal.mouse^) != 0 {
+			xlib.DefineCursor(d, win.src.window, xlib.Cursor(win.internal.mouse^))
+		} else {
+			xlib.UndefineCursor(d, win.src.window)
+		}
+	} else if info.platform.hidden_cursor != 0 {
 		xlib.DefineCursor(d, win.src.window, info.platform.hidden_cursor)
 	}
 	xlib.Flush(d)
 }
 
 x11_window_flash :: proc(win: ^Window, request: Flash_Request) {
+	p := &info.platform
+	if p.display == nil || win.src.window == 0 {return}
 	switch request {
 	case .Cancel:
 		win.src.flash_end = 0
 	case .Briefly:
+		if window_is_in_focus(win) {return}
 		win.src.flash_end = unix_time_ns() + 500_000_000
 	case .UntilFocused:
+		if window_is_in_focus(win) {return}
 		win.src.flash_end = max(u64)
 	}
 	ev: xlib.XEvent
 	ev.xclient.type = .ClientMessage
-	ev.xclient.message_type = info.platform.atoms.net_wm_demands_attention
+	ev.xclient.send_event = true
+	ev.xclient.message_type = p.atoms.net_wm_state
 	ev.xclient.window = win.src.window
 	ev.xclient.format = 32
+	ev.xclient.data.l[0] = request == .Cancel ? 0 : 1
+	ev.xclient.data.l[1] = int(p.atoms.net_wm_demands_attention)
+	ev.xclient.data.l[2] = 1
 	xlib.SendEvent(
-		info.platform.display,
-		xlib.DefaultRootWindow(info.platform.display),
+		p.display,
+		xlib.DefaultRootWindow(p.display),
 		false,
 		{.SubstructureNotify, .SubstructureRedirect},
 		&ev,
 	)
-	xlib.Flush(info.platform.display)
+	xlib.Flush(p.display)
 }
 
 x11_window_fetch_size :: proc(win: ^Window) {
+	if info.platform.display == nil || win.src.window == 0 {return}
 	root: xlib.Window
 	x, y: i32
 	w, h, border, depth: u32
-	xlib.GetGeometry(
+	if xlib.GetGeometry(
 		info.platform.display,
 		xlib.Drawable(win.src.window),
 		&root,
@@ -830,11 +1405,13 @@ x11_window_fetch_size :: proc(win: ^Window) {
 		&h,
 		&border,
 		&depth,
-	)
+	) != .Success {return}
 	win.w, win.h = i32(w), i32(h)
+	win.src.w, win.src.h = i32(w), i32(h)
 }
 
 x11_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
+	if info.platform.display == nil || win.src.window == 0 {return false}
 	root, child: xlib.Window
 	root_x, root_y, win_x, win_y: i32
 	mask: xlib.KeyMask
@@ -855,12 +1432,14 @@ x11_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
 }
 
 x11_get_global_mouse :: proc(x, y: ^i32) -> bool {
+	d := info.platform.display
+	if d == nil {return false}
 	root, child: xlib.Window
 	rx, ry, wx, wy: i32
 	mask: xlib.KeyMask
-	xlib.QueryPointer(
-		info.platform.display,
-		xlib.DefaultRootWindow(info.platform.display),
+	ok := xlib.QueryPointer(
+		d,
+		xlib.DefaultRootWindow(d),
 		&root,
 		&child,
 		&rx,
@@ -869,6 +1448,7 @@ x11_get_global_mouse :: proc(x, y: ^i32) -> bool {
 		&wy,
 		&mask,
 	)
+	if i32(ok) == 0 {return false}
 	if x != nil {x^ = rx}
 	if y != nil {y^ = ry}
 	return true
@@ -876,7 +1456,9 @@ x11_get_global_mouse :: proc(x, y: ^i32) -> bool {
 
 x11_window_capture_mouse :: proc(win: ^Window, state: bool) {
 	d := info.platform.display
+	if d == nil {return}
 	if state {
+		if win.src.window == 0 {return}
 		xlib.GrabPointer(
 			d,
 			win.src.window,
@@ -891,11 +1473,12 @@ x11_window_capture_mouse :: proc(win: ^Window, state: bool) {
 	} else {
 		xlib.UngrabPointer(d, xlib.Time(xlib.CurrentTime))
 	}
+	xlib.Flush(d)
 }
 
 x11_set_raw_mouse_mode :: proc(win: ^Window, state: bool) {
 	p := &info.platform
-	if !p.xi_available {return}
+	if !p.xi_available || p.display == nil {return}
 	mask: [(i32(xlib.XIEventType.RawMotion) / 8) + 1]u8
 	if state {xlib.XISetMask(&mask[0], .RawMotion)}
 	em: xlib.XIEventMask
@@ -906,13 +1489,16 @@ x11_set_raw_mouse_mode :: proc(win: ^Window, state: bool) {
 }
 
 x11_window_is_hidden :: proc(win: ^Window) -> bool {
+	d := info.platform.display
+	if d == nil || win.src.window == 0 {return true}
 	attr: xlib.XWindowAttributes
-	xlib.GetWindowAttributes(info.platform.display, win.src.window, &attr)
+	if xlib.GetWindowAttributes(d, win.src.window, &attr) == 0 {return true}
 	return attr.map_state != .IsViewable
 }
 
 x11_window_is_minimized :: proc(win: ^Window) -> bool {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return false}
 	actual: xlib.Atom
 	format: i32
 	nitems, after: uint
@@ -931,14 +1517,15 @@ x11_window_is_minimized :: proc(win: ^Window) -> bool {
 		&after,
 		&props,
 	)
-	if status != 0 || props == nil {return false}
 	defer xlib.Free(props)
+	if status != 0 || props == nil || nitems == 0 {return false}
 	state := ([^]c.long)(props)
 	return state[0] == c.long(xlib.WMHintState.IconicState)
 }
 
 x11_window_is_maximized :: proc(win: ^Window) -> bool {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return false}
 	actual: xlib.Atom
 	format: i32
 	nitems, after: uint
@@ -957,8 +1544,8 @@ x11_window_is_maximized :: proc(win: ^Window) -> bool {
 		&after,
 		&props,
 	)
-	if status != 0 || actual != xlib.XA_ATOM || props == nil {return false}
 	defer xlib.Free(props)
+	if status != 0 || actual != xlib.XA_ATOM || props == nil {return false}
 	atoms := ([^]xlib.Atom)(props)
 	vert, horz := false, false
 	for i in 0 ..< int(nitems) {
@@ -970,6 +1557,7 @@ x11_window_is_maximized :: proc(win: ^Window) -> bool {
 
 x11_window_is_floating :: proc(win: ^Window) -> bool {
 	d := info.platform.display
+	if d == nil || win.src.window == 0 {return false}
 	actual: xlib.Atom
 	format: i32
 	nitems, after: uint
@@ -988,8 +1576,8 @@ x11_window_is_floating :: proc(win: ^Window) -> bool {
 		&after,
 		&props,
 	)
-	if status != 0 || actual != xlib.XA_ATOM || props == nil {return false}
 	defer xlib.Free(props)
+	if status != 0 || actual != xlib.XA_ATOM || props == nil {return false}
 	atoms := ([^]xlib.Atom)(props)
 	for i in 0 ..< int(nitems) {
 		if atoms[i] == info.platform.atoms.net_wm_state_above {return true}
@@ -1019,63 +1607,220 @@ x11_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
 
 x11_poll_events :: proc() {
 	reset_prev_state()
+	x11_check_dnd_incr_deadline()
 	d := info.platform.display
 	if d == nil {return}
 	xlib.Pending(d)
 	for xlib.QLength(d) > 0 {
 		handle_event()
+		xlib.Flush(d)
+	}
+}
+
+@(private = "file")
+x11_wait_stop_pending :: proc(p: ^X11_Info) -> bool {
+	fd := posix.pollfd{fd = p.event_wait_stop[0], events = {.IN}}
+	posix.poll(&fd, 1, 0)
+	return .IN in fd.revents
+}
+
+@(private = "file")
+x11_drain_wait_pipe :: proc(p: ^X11_Info) {
+	for _ in 0 ..< 16 {
+		if !x11_wait_stop_pending(p) {return}
+		buf: [64]u8
+		posix.read(p.event_wait_stop[0], &buf[0], len(buf))
 	}
 }
 
 x11_wait_for_event :: proc(wait_ms: i32) {
 	if wait_ms == 0 {return}
-	d := info.platform.display
+	p := &info.platform
+	d := p.display
 	if d == nil {return}
-
-	if info.platform.event_wait_stop[0] == 0 && info.platform.event_wait_stop[1] == 0 {
-		posix.pipe(&info.platform.event_wait_stop)
+	if !ensure_wait_pipe() {return}
+	if x11_wait_stop_pending(p) {
+		x11_drain_wait_pipe(p)
+		return
 	}
 
 	fds: [2]posix.pollfd
-	fds[0] = {
-		fd     = posix.FD(xlib.ConnectionNumber(d)),
-		events = {.IN},
-	}
-	fds[1] = {
-		fd     = info.platform.event_wait_stop[0],
-		events = {.IN},
-	}
+	fds[0] = {fd = posix.FD(xlib.ConnectionNumber(d)), events = {.IN}}
+	fds[1] = {fd = p.event_wait_stop[0], events = {.IN}}
 
-	start := unix_time_ns()
-	remaining := wait_ms
+	deadline := wait_ms < 0 ? u64(max(u64)) : unix_time_ns() + u64(wait_ms) * 1_000_000
 	for xlib.Pending(d) == 0 {
-		timeout := remaining
-		if remaining >= 0 {
-			elapsed := i32((unix_time_ns() - start) / 1_000_000)
-			timeout = max(0, remaining - elapsed)
+		timeout: i32 = -1
+		if wait_ms >= 0 {
+			left := deadline - unix_time_ns()
+			if i64(left) <= 0 {break}
+			timeout = i32(left / 1_000_000)
 		}
-		if posix.poll(&fds[0], 2, c.int(timeout)) <= 0 {break}
-		if remaining >= 0 {
-			remaining -= i32((unix_time_ns() - start) / 1_000_000)
+		n := posix.poll(&fds[0], 2, c.int(timeout))
+		if n <= 0 {break}
+		if .IN in fds[1].revents {
+			x11_drain_wait_pipe(p)
+			return
 		}
-	}
-
-	if info.platform.stop_flag {
-		buf: [64]u8
-		posix.read(info.platform.event_wait_stop[0], &buf[0], len(buf))
-		info.platform.stop_flag = false
+		if .IN not_in fds[0].revents {break}
 	}
 }
 
 x11_stop_check_events :: proc() {
-	info.platform.stop_flag = true
+	p := &info.platform
+	if !ensure_wait_pipe() {return}
+	if x11_wait_stop_pending(p) {return}
 	byte: u8 = 0
-	posix.write(info.platform.event_wait_stop[1], &byte, 1)
+	posix.write(p.event_wait_stop[1], &byte, 1)
 }
 
 raw_delta_x, raw_delta_y: f32
 
+@(private = "file")
+x11_incr_reset_slot :: proc(s: ^X11_Incr_State) {
+	if s.data != nil {delete(s.data)}
+	s^ = {}
+}
+
+@(private = "file")
+x11_incr_reset :: proc() {
+	p := &info.platform
+	x11_incr_reset_slot(&p.incr_clip)
+	x11_incr_reset_slot(&p.incr_dnd)
+}
+
+@(private = "file")
+x11_incr_begin_slot :: proc(s: ^X11_Incr_State, win: ^Window, property: xlib.Atom, expected: int, deadline_ns: u64) -> bool {
+	if s.active {return false}
+	s^ = {}
+	s.active = true
+	s.win = win
+	s.property = property
+	s.expected = expected
+	s.deadline_ns = deadline_ns
+	s.data = make([dynamic]u8)
+	return true
+}
+
+@(private = "file")
+x11_incr_target_slot :: proc(s: ^X11_Incr_State) -> xlib.Window {
+	p := &info.platform
+	if s.win != nil {return s.win.src.window}
+	return p.helper_window
+}
+
+@(private = "file")
+x11_incr_read_chunk :: proc(s: ^X11_Incr_State, ev: ^xlib.XEvent) -> bool {
+	p := &info.platform
+	d := p.display
+	actual: xlib.Atom
+	format: i32
+	nitems, after: uint
+	props: rawptr
+	status := xlib.GetWindowProperty(
+		d,
+		ev.xproperty.window,
+		s.property,
+		0,
+		~int(0),
+		true,
+		xlib.Atom(xlib.AnyPropertyType),
+		&actual,
+		&format,
+		&nitems,
+		&after,
+		&props,
+	)
+	defer xlib.Free(props)
+	if status != 0 {return false}
+	// Zero-length terminator chunk (property deleted): done regardless of
+	// the format reported for the empty/deleted property.
+	if nitems == 0 {
+		s.done = true
+		return true
+	}
+	if props == nil {return false}
+	if format != 8 && format != 16 && format != 32 {return false}
+	nbytes := int(nitems) * (int(format) / 8)
+	if s.actual_type == 0 {s.actual_type = actual}
+	bytes := ([^]u8)(props)[:nbytes]
+	append(&s.data, ..bytes)
+	return false
+}
+
+@(private = "file")
+x11_send_xdnd_finished_ids :: proc(source: xlib.Window, target: xlib.Window, version: i32, success: bool) {
+	p := &info.platform
+	if version < 2 || source == 0 || p.display == nil {return}
+	reply: xlib.XEvent
+	reply.xclient.type = .ClientMessage
+	reply.xclient.window = source
+	reply.xclient.message_type = p.atoms.xdnd_finished
+	reply.xclient.format = 32
+	reply.xclient.data.l[0] = int(target)
+	reply.xclient.data.l[1] = success ? 1 : 0
+	reply.xclient.data.l[2] = success ? int(p.atoms.xdnd_action_copy) : 0
+	xlib.SendEvent(p.display, source, false, {}, &reply)
+	xlib.Flush(p.display)
+}
+
+@(private = "file")
+x11_send_xdnd_finished :: proc(win: ^Window, success: bool) {
+	x11_send_xdnd_finished_ids(win.src.drag_source, win.src.window, win.src.drag_version, success)
+}
+
+@(private = "file")
+x11_finish_dnd_incr :: proc(win: ^Window) {
+	p := &info.platform
+	s := &p.incr_dnd
+	if win == nil {
+		x11_incr_reset_slot(s)
+		return
+	}
+	ok := (s.expected == 0 || len(s.data) >= s.expected) &&
+		(win.src.drag_type == .Text || win.src.drag_type == .File)
+	if ok && win.src.drag_type == .Text {
+		out := make([]u8, len(s.data) + 1, context.temp_allocator)
+		copy(out, s.data[:])
+		data_drop_callback(win, cstring(&out[0]), uint(len(out)), .Text)
+	} else if ok && win.src.drag_type == .File {
+		unix_parse_uri(win, string(s.data[:]))
+	}
+	x11_send_xdnd_finished(win, ok)
+	win.src.drag_source = 0
+	win.src.drag_format = 0
+	win.src.drag_version = 0
+	win.src.drag_type = .None
+	x11_incr_reset_slot(s)
+}
+
+@(private = "file")
+x11_abandon_dnd_incr :: proc() {
+	p := &info.platform
+	s := &p.incr_dnd
+	if !s.active {return}
+	win := s.win
+	x11_incr_reset_slot(s)
+	if win != nil {
+		x11_send_xdnd_finished(win, false)
+		win.src.drag_source = 0
+		win.src.drag_format = 0
+		win.src.drag_version = 0
+		win.src.drag_type = .None
+	}
+}
+
+@(private = "file")
+x11_check_dnd_incr_deadline :: proc() {
+	p := &info.platform
+	s := &p.incr_dnd
+	if s.active && s.deadline_ns != 0 && unix_time_ns() > s.deadline_ns {
+		x11_abandon_dnd_incr()
+	}
+}
+
 handle_event :: proc() {
+	x11_check_dnd_incr_deadline()
 	d := info.platform.display
 	ev: xlib.XEvent
 	xlib.NextEvent(d, &ev)
@@ -1088,25 +1833,47 @@ handle_event :: proc() {
 	if ev.type == .GenericEvent {
 		cookie := &ev.xcookie
 		if i32(xlib.GetEventData(d, cookie)) != 0 {
-			if cookie.evtype == i32(xlib.XIEventType.RawMotion) {
-				raw := (^xlib.XIRawEvent)(cookie.data)
-				if raw.valuators.mask_len != 0 {
-					index := 0
-					if xlib.XIMaskIsSet(raw.valuators.mask, 0) {
-						raw_delta_x += f32(raw.raw_values[index])
-						index += 1
+			if cookie.data != nil && info.platform.xrr_opcode != 0 &&
+			   cookie.extension == info.platform.xrr_opcode {
+				x11_poll_monitors()
+			} else if cookie.data != nil && info.platform.xi_opcode != 0 &&
+			          cookie.extension == info.platform.xi_opcode {
+				#partial switch xlib.XIEventType(cookie.evtype) {
+				case .RawMotion:
+					raw := (^xlib.XIRawEvent)(cookie.data)
+					if raw.valuators.mask_len != 0 && raw.raw_values != nil {
+						index := 0
+						if xlib.XIMaskIsSet(raw.valuators.mask, 0) {
+							raw_delta_x += f32(raw.raw_values[index])
+							index += 1
+						}
+						if xlib.XIMaskIsSet(raw.valuators.mask, 1) {
+							raw_delta_y += f32(raw.raw_values[index])
+						}
+						info.vector_x = raw_delta_x
+						info.vector_y = raw_delta_y
+						if info.root != nil {
+							raw_motion_callback(info.root, info.vector_x, info.vector_y)
+						}
 					}
-					if xlib.XIMaskIsSet(raw.valuators.mask, 1) {
-						raw_delta_y += f32(raw.raw_values[index])
-					}
-					info.vector_x = raw_delta_x
-					info.vector_y = raw_delta_y
-					raw_motion_callback(info.root, info.vector_x, info.vector_y)
+				case .TouchBegin, .TouchUpdate, .TouchEnd:
+					x11_handle_touch((^XI_Device_Event)(cookie.data))
+				case .HierarchyChanged:
+					x11_handle_hierarchy((^XI_Hierarchy_Event)(cookie.data))
+				case:
 				}
 			}
 			xlib.FreeEventData(d, cookie)
 		}
 		return
+	}
+
+	if info.platform.xrr_event_base != 0 {
+		et := i32(ev.type)
+		if et == info.platform.xrr_event_base || et == info.platform.xrr_event_base + 1 {
+			x11_poll_monitors()
+			return
+		}
 	}
 
 	// X11 sends auto-repeat as release+press with identical timestamps.
@@ -1115,12 +1882,59 @@ handle_event :: proc() {
 		next: xlib.XEvent
 		xlib.PeekEvent(d, &next)
 		if next.type == .KeyPress &&
+		   next.xany.window == ev.xany.window &&
 		   ev.xkey.time == next.xkey.time &&
 		   ev.xkey.keycode == next.xkey.keycode {
 			xlib.NextEvent(d, &next)
 			ev = next
 			key_repeat = true
 		}
+	}
+
+	{
+		p := &info.platform
+		slots: [2]^X11_Incr_State = {&p.incr_clip, &p.incr_dnd}
+		for slot in slots {
+			s := slot
+			if ev.type == .PropertyNotify && s.active &&
+			   ev.xproperty.state == .PropertyNewValue &&
+			   ev.xproperty.window == x11_incr_target_slot(s) &&
+			   ev.xproperty.atom == s.property {
+				is_dnd := slot == &p.incr_dnd
+				win := s.win
+				if x11_incr_read_chunk(s, &ev) && is_dnd {
+					x11_finish_dnd_incr(win)
+				}
+				return
+			}
+		}
+	}
+
+	if ev.type == .SelectionRequest {
+		handle_clipboard_selection(&ev)
+		return
+	}
+	if ev.type == .SelectionClear {
+		p := &info.platform
+		if ev.xselectionclear.selection == p.atoms.clipboard &&
+		   ev.xselectionclear.window == p.helper_window &&
+		   xlib.GetSelectionOwner(d, p.atoms.clipboard) != p.helper_window {
+			destroy_transfer_data(p.unix_clipboard)
+			p.unix_clipboard = {}
+		}
+		return
+	}
+	if ev.type == .SelectionNotify &&
+	   ev.xselection.requestor == info.platform.helper_window &&
+	   ev.xselection.selection == info.platform.atoms.clipboard {
+		p := &info.platform
+		if ev.xselection.selection == p.sel_expect_selection &&
+		   ev.xselection.target == p.sel_expect_target &&
+		   (ev.xselection.property == p.sel_expect_property || ev.xselection.property == 0) {
+			p.sel_notify_property = ev.xselection.property
+			p.sel_notify_valid = true
+		}
+		return
 	}
 
 	win := info.platform.windows[ev.xany.window]
@@ -1134,7 +1948,6 @@ handle_event :: proc() {
 
 	#partial switch ev.type {
 	case .KeyPress:
-		if .Key_Pressed not_in win.internal.enabled_events {return}
 		update_mods(win, ev.xkey.state)
 		key := key_from_api(ev.xkey.keycode)
 
@@ -1149,10 +1962,30 @@ handle_event :: proc() {
 				nil,
 				&status,
 			)
-			if status == .LookupChars || status == .LookupBoth {
+			if status == .BufferOverflow && count > 0 {
+				big := make([]u8, int(count) + 1, context.temp_allocator)
+				count = xlib.Xutf8LookupString(
+					win.src.ic,
+					&ev.xkey,
+					cstring(&big[0]),
+					i32(len(big) - 1),
+					nil,
+					&status,
+				)
+				if status == .LookupChars || status == .LookupBoth {
+					bytes := big[:int(count)]
+					for len(bytes) > 0 {
+						r, size := utf8.decode_rune(bytes)
+						if size <= 0 {break}
+						key_char_callback(win, u32(r))
+						bytes = bytes[size:]
+					}
+				}
+			} else if status == .LookupChars || status == .LookupBoth {
 				bytes := buffer[:int(count)]
 				for len(bytes) > 0 {
 					r, size := utf8.decode_rune(bytes)
+					if size <= 0 {break}
 					key_char_callback(win, u32(r))
 					bytes = bytes[size:]
 				}
@@ -1169,22 +2002,25 @@ handle_event :: proc() {
 				&compose,
 			)
 			if count > 0 {
-				for i in 0 ..< int(count) {
-					key_char_callback(win, u32(buffer[i]))
+				bytes := buffer[:int(count)]
+				for len(bytes) > 0 {
+					r, size := utf8.decode_rune(bytes)
+					if size <= 0 {break}
+					key_char_callback(win, u32(r))
+					bytes = bytes[size:]
 				}
 			}
 		}
 		key_callback(win, key, win.internal.mod, key_repeat, true)
 
 	case .KeyRelease:
-		if .Key_Released not_in win.internal.enabled_events {return}
 		update_mods(win, ev.xkey.state)
 		key := key_from_api(ev.xkey.keycode)
 		key_callback(win, key, win.internal.mod, false, false)
 
 	case .ButtonPress:
 		scroll :=
-			ev.xbutton.button >= xlib.MouseButton.Button4 && ev.xbutton.button <= .Button5
+			int(ev.xbutton.button) >= 4 && int(ev.xbutton.button) <= 7
 		scroll_x, scroll_y: f32
 		value: Mouse_Button
 		switch ev.xbutton.button {
@@ -1198,18 +2034,25 @@ handle_event :: proc() {
 			scroll_y = 1
 		case .Button5:
 			scroll_y = -1
+		case xlib.MouseButton(6):
+			scroll_x = 1
+		case xlib.MouseButton(7):
+			scroll_x = -1
 		case:
-			value = Mouse_Button(u8(ev.xbutton.button) - u8(xlib.MouseButton.Button1) - 4)
+			n := int(ev.xbutton.button)
+			value = Mouse_Button(n - 5) if n >= 8 && n - 5 < int(Mouse_Button.Count) else .Count
 		}
 		if scroll {
+			update_mods(win, ev.xbutton.state)
 			mouse_scroll_callback(win, scroll_x, scroll_y)
-			return
+			break
 		}
+		if int(value) >= int(Mouse_Button.Count) {break}
+		update_mods(win, ev.xbutton.state)
 		mouse_button_callback(win, value, true)
 
 	case .ButtonRelease:
-		if ev.xbutton.button >= xlib.MouseButton.Button4 &&
-		   ev.xbutton.button <= .Button5 {return}
+		if int(ev.xbutton.button) >= 4 && int(ev.xbutton.button) <= 7 {break}
 		value: Mouse_Button
 		switch ev.xbutton.button {
 		case .Button1:
@@ -1218,14 +2061,18 @@ handle_event :: proc() {
 			value = .Middle
 		case .Button3:
 			value = .Right
-		case .Button4, .Button5:
-			return
+		case .Button4, .Button5, xlib.MouseButton(6), xlib.MouseButton(7):
+			break
 		case:
-			value = Mouse_Button(u8(ev.xbutton.button) - u8(xlib.MouseButton.Button1) - 4)
+			n := int(ev.xbutton.button)
+			value = Mouse_Button(n - 5) if n >= 8 && n - 5 < int(Mouse_Button.Count) else .Count
 		}
+		if int(value) >= int(Mouse_Button.Count) {break}
+		update_mods(win, ev.xbutton.state)
 		mouse_button_callback(win, value, false)
 
 	case .MotionNotify:
+		update_mods(win, ev.xmotion.state)
 		mouse_motion_callback(win, ev.xmotion.x, ev.xmotion.y)
 
 	case .Expose:
@@ -1260,32 +2107,61 @@ handle_event :: proc() {
 	case .MapNotify, .UnmapNotify:
 		window_check_mode(win)
 
+	case .DestroyNotify:
+		drag_src := win.src.drag_source
+		drag_ver := win.src.drag_version
+		drag_tgt := win.src.window
+		incr_abandoned := info.platform.incr_dnd.active && info.platform.incr_dnd.win == win
+		win.src.externally_destroyed = true
+		if info.platform.windows != nil {delete_key(&info.platform.windows, win.src.window)}
+		win.src.window = 0
+		if incr_abandoned {
+			x11_incr_reset_slot(&info.platform.incr_dnd)
+			x11_send_xdnd_finished_ids(drag_src, drag_tgt, drag_ver, false)
+		}
+		x11_cancel_touches(match_win = win)
+		if x11_window_linked(win) {
+			window_close_callback(win)
+			if x11_window_linked(win) {
+				win.internal.should_close = true
+			}
+		}
+
 	case .ClientMessage:
 		p := &info.platform
-		if ADVANCED_SMOOTH_RESIZE &&
-		   ev.xclient.message_type == p.atoms.wm_protocols &&
-		   ev.xclient.data.l[0] == int(p.atoms.net_wm_sync_request) {
-			window_refresh_callback(win, 0, 0, win.w, win.h)
-			win.src.counter_value =
-				i64(ev.xclient.data.l[2]) | (i64(ev.xclient.data.l[3]) << 32)
-			value: XSyncValue
-			SyncIntToValue(&value, i32(win.src.counter_value))
-			SyncSetCounter(d, win.src.counter, value)
-			break
-		}
-		if ev.xclient.data.l[0] == int(p.atoms.wm_delete_window) {
-			window_close_callback(win)
+		if ev.xclient.format != 32 {break}
+		if ev.xclient.message_type == p.atoms.wm_protocols {
+			if ADVANCED_SMOOTH_RESIZE &&
+			   ev.xclient.data.l[0] == int(p.atoms.net_wm_sync_request) {
+				window_refresh_callback(win, 0, 0, win.w, win.h)
+				win.src.counter_value =
+					i64(ev.xclient.data.l[2]) | (i64(ev.xclient.data.l[3]) << 32)
+				value: XSyncValue
+				SyncIntToValue(&value, i32(win.src.counter_value))
+				SyncSetCounter(d, win.src.counter, value)
+				break
+			}
+			if ev.xclient.data.l[0] == int(p.atoms.wm_delete_window) {
+				window_close_callback(win)
+				break
+			}
+			if ev.xclient.data.l[0] == int(p.atoms.net_wm_ping) {
+				reply := ev
+				reply.xclient.window = xlib.DefaultRootWindow(d)
+				xlib.SendEvent(d, reply.xclient.window, false, {.SubstructureNotify, .SubstructureRedirect}, &reply)
+				break
+			}
 			break
 		}
 
-		if .Allow_DND not_in win.internal.flags || p.x11_version > 5 {return}
+		if .Allow_DND not_in win.internal.flags {break}
 
-		drag_x, drag_y: i32
+		drag_x, drag_y := win.internal.last_mouse_x, win.internal.last_mouse_y
 		switch ev.xclient.message_type {
 		case p.atoms.xdnd_enter:
-			p.x11_source = xlib.Window(ev.xclient.data.l[0])
-			p.x11_version = int(ev.xclient.data.l[1]) >> 24
-			p.x11_format = 0
+			win.src.drag_source = xlib.Window(ev.xclient.data.l[0])
+			win.src.drag_version = i32(int(ev.xclient.data.l[1]) >> 24)
+			win.src.drag_format = 0
 			count: uint
 			formats: [^]xlib.Atom
 			real_formats: [3]xlib.Atom
@@ -1297,12 +2173,12 @@ handle_event :: proc() {
 				props: rawptr
 				xlib.GetWindowProperty(
 					d,
-					p.x11_source,
+					win.src.drag_source,
 					p.atoms.xdnd_type_list,
 					0,
 					~int(0),
 					false,
-					xlib.Atom(4),
+					xlib.XA_ATOM,
 					&actual_type,
 					&actual_format,
 					&count,
@@ -1321,18 +2197,22 @@ handle_event :: proc() {
 				formats = &real_formats[0]
 			}
 
-			p.x11_transfer_type = .None
-			for i in 0 ..< int(count) {
-				if formats[i] ==
-				   p.atoms.xtext_uri_list {p.x11_transfer_type = .File} else if formats[i] == p.atoms.xtext_plain {p.x11_transfer_type = .Text} else {continue}
-				p.x11_format = formats[i]
-				break
+			win.src.drag_type = .None
+			if formats != nil && win.src.drag_version >= 1 && win.src.drag_version <= 5 {
+				for i in 0 ..< int(count) {
+					if formats[i] ==
+					   p.atoms.xtext_uri_list {win.src.drag_type = .File} else if formats[i] == p.atoms.xtext_plain {win.src.drag_type = .Text} else {continue}
+					win.src.drag_format = formats[i]
+					break
+				}
 			}
 			if list && formats != nil {xlib.Free(formats)}
 
-			data_drag_callback(win, p.x11_transfer_type, .Enter, drag_x, drag_y)
+			data_drag_callback(win, win.src.drag_type, .Enter, drag_x, drag_y)
 
 		case p.atoms.xdnd_position:
+			if win.src.drag_source == 0 ||
+			   xlib.Window(ev.xclient.data.l[0]) != win.src.drag_source {break}
 			xabs := i32((ev.xclient.data.l[2] >> 16) & 0xffff)
 			yabs := i32(ev.xclient.data.l[2] & 0xffff)
 			dummy: xlib.Window
@@ -1353,55 +2233,60 @@ handle_event :: proc() {
 
 			reply: xlib.XEvent
 			reply.xclient.type = .ClientMessage
-			reply.xclient.window = p.x11_source
+			reply.xclient.window = win.src.drag_source
 			reply.xclient.message_type = p.atoms.xdnd_status
 			reply.xclient.format = 32
 			reply.xclient.data.l[0] = int(win.src.window)
 			reply.xclient.data.l[2] = 0
 			reply.xclient.data.l[3] = 0
-			if p.x11_format != 0 {
+			if win.src.drag_format != 0 {
 				reply.xclient.data.l[1] = 1
-				if p.x11_version >= 2 {reply.xclient.data.l[4] = int(p.atoms.xdnd_action_copy)}
+				if win.src.drag_version >= 2 {reply.xclient.data.l[4] = int(p.atoms.xdnd_action_copy)}
 			}
-			xlib.SendEvent(d, p.x11_source, false, {}, &reply)
+			xlib.SendEvent(d, win.src.drag_source, false, {}, &reply)
 			xlib.Flush(d)
 
-			data_drag_callback(win, p.x11_transfer_type, .Move, drag_x, drag_y)
+			data_drag_callback(win, win.src.drag_type, .Move, drag_x, drag_y)
 
 		case p.atoms.xdnd_leave:
-			data_drag_callback(win, p.x11_transfer_type, .Exit, drag_x, drag_y)
+			if win.src.drag_source == 0 ||
+			   xlib.Window(ev.xclient.data.l[0]) != win.src.drag_source {break}
+			data_drag_callback(win, win.src.drag_type, .Exit, drag_x, drag_y)
+			win.src.drag_source = 0
+			win.src.drag_format = 0
+			win.src.drag_version = 0
+			win.src.drag_type = .None
 
 		case p.atoms.xdnd_drop:
-			if p.x11_format != 0 {
+			if win.src.drag_source == 0 ||
+			   xlib.Window(ev.xclient.data.l[0]) != win.src.drag_source {break}
+			if win.src.drag_format != 0 {
 				t := xlib.Time(xlib.CurrentTime)
-				if p.x11_version >= 1 {t = xlib.Time(ev.xclient.data.l[2])}
+				if win.src.drag_version >= 1 {t = xlib.Time(ev.xclient.data.l[2])}
 				xlib.ConvertSelection(
 					d,
 					p.atoms.xdnd_selection,
-					p.x11_format,
+					win.src.drag_format,
 					p.atoms.xdnd_selection,
 					win.src.window,
 					t,
 				)
-			} else if p.x11_version >= 2 {
-				reply: xlib.XEvent
-				reply.xclient.type = .ClientMessage
-				reply.xclient.window = p.x11_source
-				reply.xclient.message_type = p.atoms.xdnd_finished
-				reply.xclient.format = 32
-				reply.xclient.data.l[0] = int(win.src.window)
-				reply.xclient.data.l[1] = 0
-				reply.xclient.data.l[2] = 0
-				xlib.SendEvent(d, p.x11_source, false, {}, &reply)
-				xlib.Flush(d)
+			} else {
+				x11_send_xdnd_finished(win, false)
+				win.src.drag_source = 0
+				win.src.drag_format = 0
+				win.src.drag_version = 0
+				win.src.drag_type = .None
 			}
 		}
 
 	case .FocusIn:
+		if ev.xfocus.mode == .NotifyGrab || ev.xfocus.mode == .NotifyUngrab {break}
 		if win.src.ic != nil {xlib.SetICFocus(win.src.ic)}
 		window_focus_callback(win, true)
 
 	case .FocusOut:
+		if ev.xfocus.mode == .NotifyGrab || ev.xfocus.mode == .NotifyUngrab {break}
 		if win.src.ic != nil {xlib.UnsetICFocus(win.src.ic)}
 		window_focus_callback(win, false)
 
@@ -1416,9 +2301,9 @@ handle_event :: proc() {
 
 	case .ConfigureNotify:
 		if ev.xconfigure.width != win.src.w || ev.xconfigure.height != win.src.h {
-			window_check_mode(win)
 			win.src.w, win.src.h = ev.xconfigure.width, ev.xconfigure.height
 			window_resized_callback(win, ev.xconfigure.width, ev.xconfigure.height)
+			window_check_mode(win)
 		}
 		x, y := ev.xconfigure.x, ev.xconfigure.y
 		root := xlib.DefaultRootWindow(d)
@@ -1435,12 +2320,18 @@ handle_event :: proc() {
 		handle_clipboard_selection(&ev)
 
 	case .SelectionNotify:
-		// Replies for clipboard reads are handled synchronously in read_clipboard_ptr.
 		p := &info.platform
-		if .Data_Drop not_in win.internal.enabled_events ||
-		   ev.xselection.property != p.atoms.xdnd_selection ||
+		if ev.xselection.selection != p.atoms.xdnd_selection ||
 		   .Allow_DND not_in win.internal.flags {
-			return
+			break
+		}
+		if ev.xselection.property == 0 {
+			x11_send_xdnd_finished(win, false)
+			win.src.drag_source = 0
+			win.src.drag_format = 0
+			win.src.drag_version = 0
+			win.src.drag_type = .None
+			break
 		}
 		actual_type: xlib.Atom
 		actual_format: i32
@@ -1452,30 +2343,50 @@ handle_event :: proc() {
 			ev.xselection.property,
 			0,
 			~int(0),
-			false,
-			ev.xselection.target,
+			true,
+			xlib.Atom(xlib.AnyPropertyType),
 			&actual_type,
 			&actual_format,
 			&result,
 			&bytes_after,
 			&data,
 		)
-		if result != 0 && data != nil {
-			unix_parse_uri(win, cstring(data))
-			xlib.Free(data)
+		defer xlib.Free(data)
+		if actual_type == p.atoms.incr && data != nil {
+			expected := 0
+			if actual_format == 32 && result >= 1 {
+				expected = int(([^]u32)(data)[0])
+			}
+			if !x11_incr_begin_slot(&p.incr_dnd, win, ev.xselection.property, expected, unix_time_ns() + 5_000_000_000) {
+				x11_send_xdnd_finished(win, false)
+				win.src.drag_source = 0
+				win.src.drag_format = 0
+				win.src.drag_version = 0
+				win.src.drag_type = .None
+			}
+			break
 		}
-		if p.x11_version >= 2 {
-			reply: xlib.XEvent
-			reply.xclient.type = .ClientMessage
-			reply.xclient.window = p.x11_source
-			reply.xclient.message_type = p.atoms.xdnd_finished
-			reply.xclient.format = 32
-			reply.xclient.data.l[0] = int(win.src.window)
-			reply.xclient.data.l[1] = int(result)
-			reply.xclient.data.l[2] = int(p.atoms.xdnd_action_copy)
-			xlib.SendEvent(d, p.x11_source, false, {}, &reply)
-			xlib.Flush(d)
+		success := actual_type != 0 && data != nil
+		if success && (actual_format == 8 || actual_format == 16 || actual_format == 32) {
+			nbytes := int(result) * (int(actual_format) / 8)
+			bytes := ([^]u8)(data)[:nbytes]
+			if win.src.drag_type == .Text {
+				out := make([]u8, nbytes + 1, context.temp_allocator)
+				copy(out, bytes)
+				data_drop_callback(win, cstring(&out[0]), uint(len(out)), .Text)
+			} else if win.src.drag_type == .File {
+				unix_parse_uri(win, string(bytes))
+			} else {
+				success = false
+			}
+		} else {
+			success = false
 		}
+		x11_send_xdnd_finished(win, success)
+		win.src.drag_source = 0
+		win.src.drag_format = 0
+		win.src.drag_version = 0
+		win.src.drag_type = .None
 
 	case:
 		return
@@ -1498,10 +2409,11 @@ window_check_mode :: proc(win: ^Window) {
 }
 
 @(private = "file")
-unix_parse_uri :: proc(win: ^Window, data: cstring) {
-	str := string(data)
+unix_parse_uri :: proc(win: ^Window, data: string) {
+	str := data
 	lines := strings.split_lines(str, context.temp_allocator)
-	for line in lines {
+	for &line in lines {
+		line = strings.trim_suffix(line, "\r")
 		if len(line) == 0 || line[0] == '#' {continue}
 		path := line
 		if strings.has_prefix(path, "file://") {
@@ -1513,7 +2425,7 @@ unix_parse_uri :: proc(win: ^Window, data: cstring) {
 		index := 0
 		i := 0
 		for i < len(path) {
-			if path[i] == '%' && i + 2 < len(path) {
+			if path[i] == '%' && i + 2 < len(path) && is_hex_digit(path[i + 1]) && is_hex_digit(path[i + 2]) {
 				out[index] = u8(strconv_hex(path[i + 1]) * 16 + strconv_hex(path[i + 2]))
 				i += 3
 			} else {
@@ -1525,6 +2437,11 @@ unix_parse_uri :: proc(win: ^Window, data: cstring) {
 		out[index] = 0
 		data_drop_callback(win, cstring(&out[0]), uint(index + 1), .File)
 	}
+}
+
+@(private = "file")
+is_hex_digit :: proc(c: u8) -> bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 @(private = "file")
@@ -1544,45 +2461,98 @@ strconv_hex :: proc(c: u8) -> u8 {
 // Clipboard
 // ---------------------------------------------------------------------------
 
+@(private = "file")
+x11_clipboard_serve_target :: proc(requestor: xlib.Window, dest: xlib.Atom, target: xlib.Atom) -> bool {
+	p := &info.platform
+	d := p.display
+	clip := &p.unix_clipboard
+	if dest == 0 || len(clip.data) == 0 {return false}
+	if target == p.atoms.targets {
+		list: [5]xlib.Atom
+		list[0] = p.atoms.targets
+		list[1] = p.atoms.multiple
+		list[2] = p.atoms.save_targets
+		n := 3
+		switch clip.type {
+		case .File, .URL:
+			list[n] = p.atoms.xtext_uri_list; n += 1
+		case .Image:
+			list[n] = p.atoms.image_png; n += 1
+		case .Text, .Unknown, .None:
+			list[n] = p.atoms.utf8_string; n += 1
+			list[n] = p.atoms.string; n += 1
+		}
+		xlib.ChangeProperty(d, requestor, dest, xlib.XA_ATOM, 32, xlib.PropModeReplace, &list[0], i32(n))
+		return true
+	}
+	if target == p.atoms.save_targets {
+		xlib.ChangeProperty(d, requestor, dest, p.atoms.null_atom, 32, xlib.PropModeReplace, nil, 0)
+		return true
+	}
+	supported := false
+	switch clip.type {
+	case .File, .URL:
+		supported = target == p.atoms.xtext_uri_list
+	case .Image:
+		supported = target == p.atoms.image_png
+	case .Text, .Unknown, .None:
+		supported = target == p.atoms.utf8_string || target == p.atoms.string
+	}
+	if !supported {return false}
+	xlib.ChangeProperty(
+		d, requestor, dest, target, 8, xlib.PropModeReplace,
+		rawptr(raw_data(clip.data)), i32(len(clip.data)),
+	)
+	return true
+}
+
 handle_clipboard_selection :: proc(ev: ^xlib.XEvent) {
 	req := &ev.xselectionrequest
-	d := info.platform.display
-	clip := &info.platform.unix_clipboard
-	if len(clip.data) == 0 {return}
+	p := &info.platform
+	d := p.display
+	reply_property: xlib.Atom = 0
 
-	targets: [3]xlib.Atom
-	targets[0] = info.platform.atoms.targets
-	targets[1] = info.platform.atoms.utf8_string
-	targets[2] = info.platform.atoms.string
-
-	if req.target == info.platform.atoms.targets {
-		xlib.ChangeProperty(
-			d,
-			req.requestor,
-			req.property,
-			xlib.XA_ATOM,
-			32,
-			xlib.PropModeReplace,
-			&targets[0],
-			i32(len(targets)),
-		)
-	} else if req.target == info.platform.atoms.utf8_string ||
-	   req.target == info.platform.atoms.string {
-		xlib.ChangeProperty(
-			d,
-			req.requestor,
-			req.property,
-			req.target,
-			8,
-			xlib.PropModeReplace,
-			rawptr(raw_data(clip.data)),
-			i32(len(clip.data)),
-		)
+	if d != nil && req.owner == p.helper_window && req.selection == p.atoms.clipboard &&
+	   len(p.unix_clipboard.data) > 0 {
+		if req.target == p.atoms.multiple {
+			if req.property != 0 {
+				actual: xlib.Atom
+				format: i32
+				nitems, after: uint
+				props: rawptr
+				status := xlib.GetWindowProperty(
+					d, req.requestor, req.property, 0, ~int(0), false,
+					p.atoms.atom_pair, &actual, &format, &nitems, &after, &props,
+				)
+				if status == 0 && props != nil && format == 32 {
+					pairs := ([^]xlib.Atom)(props)
+					for i := 0; i + 1 < int(nitems); i += 2 {
+						if !x11_clipboard_serve_target(req.requestor, pairs[i + 1], pairs[i]) {
+							pairs[i + 1] = 0
+						}
+					}
+					if nitems > 0 {
+						xlib.ChangeProperty(
+							d, req.requestor, req.property, p.atoms.atom_pair, 32,
+							xlib.PropModeReplace, pairs, i32(nitems),
+						)
+					}
+					reply_property = req.property
+				}
+				xlib.Free(props)
+			}
+		} else {
+			dest := req.property
+			if dest == 0 {dest = req.target}
+			if x11_clipboard_serve_target(req.requestor, dest, req.target) {
+				reply_property = dest
+			}
+		}
 	}
 
 	reply: xlib.XEvent
 	reply.xselection.type = .SelectionNotify
-	reply.xselection.property = req.property
+	reply.xselection.property = reply_property
 	reply.xselection.display = req.display
 	reply.xselection.requestor = req.requestor
 	reply.xselection.selection = req.selection
@@ -1593,75 +2563,175 @@ handle_clipboard_selection :: proc(ev: ^xlib.XEvent) {
 }
 
 x11_write_clipboard :: proc(data: Transfer_Data) -> bool {
-	d := info.platform.display
-	destroy_transfer_data(info.platform.unix_clipboard)
-	info.platform.unix_clipboard = clone_transfer_data(data)
+	p := &info.platform
+	d := p.display
+	if d == nil || p.helper_window == 0 {return false}
+	destroy_transfer_data(p.unix_clipboard)
+	p.unix_clipboard = {}
 
+	if len(data.data) == 0 {
+		xlib.SetSelectionOwner(d, p.atoms.clipboard, xlib.Window(0), xlib.Time(xlib.CurrentTime))
+		xlib.Flush(d)
+		return true
+	}
+
+	p.unix_clipboard = clone_transfer_data(data)
 	xlib.SetSelectionOwner(
 		d,
-		info.platform.atoms.clipboard,
-		info.platform.helper_window,
+		p.atoms.clipboard,
+		p.helper_window,
 		xlib.Time(xlib.CurrentTime),
 	)
 	xlib.Flush(d)
+	if xlib.GetSelectionOwner(d, p.atoms.clipboard) != p.helper_window {
+		destroy_transfer_data(p.unix_clipboard)
+		p.unix_clipboard = {}
+		return false
+	}
 	return true
 }
 
-x11_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
-	d := info.platform.display
-	if len(info.platform.unix_clipboard.data) > 0 &&
-	   xlib.GetSelectionOwner(d, info.platform.atoms.clipboard) ==
-		   info.platform.helper_window {
-		return clone_transfer_data(info.platform.unix_clipboard), true
-	}
+@(private = "file")
+x11_clipboard_poll :: proc(d: ^xlib.Display, timeout_ms: i32) {
+	fd := posix.pollfd{fd = posix.FD(xlib.ConnectionNumber(d)), events = {.IN}}
+	posix.poll(&fd, 1, c.int(timeout_ms))
+}
 
-	prop := info.platform.atoms.xsel_data
-	xlib.ConvertSelection(
-		d,
-		info.platform.atoms.clipboard,
-		info.platform.atoms.utf8_string,
-		prop,
-		info.platform.helper_window,
-		xlib.Time(xlib.CurrentTime),
-	)
+@(private = "file")
+x11_clipboard_fetch :: proc(target: xlib.Atom) -> (bytes: []u8, actual: xlib.Atom, ok: bool) {
+	p := &info.platform
+	d := p.display
+	prop := p.atoms.xsel_data
+	p.sel_notify_valid = false
+	p.sel_notify_property = 0
+	p.sel_expect_selection = p.atoms.clipboard
+	p.sel_expect_target = target
+	p.sel_expect_property = prop
+	xlib.DeleteProperty(d, p.helper_window, prop)
+	xlib.ConvertSelection(d, p.atoms.clipboard, target, prop, p.helper_window, xlib.Time(xlib.CurrentTime))
+	xlib.Flush(d)
 
-	ev: xlib.XEvent
 	deadline := unix_time_ns() + 1_000_000_000
-	for unix_time_ns() < deadline {
-		if xlib.Pending(d) == 0 {continue}
-		xlib.NextEvent(d, &ev)
-		if ev.type == .SelectionNotify {break}
-		handle_event()
+	for unix_time_ns() < deadline && !p.sel_notify_valid {
+		xlib.Pending(d)
+		for xlib.QLength(d) > 0 {
+			handle_event()
+			if p.sel_notify_valid {break}
+		}
+		if p.sel_notify_valid {break}
+		left := deadline - unix_time_ns()
+		if i64(left) <= 0 {break}
+		x11_clipboard_poll(d, min(i32(left / 1_000_000), 50))
 	}
-	if ev.type != .SelectionNotify || ev.xselection.property == 0 {return {}, false}
+	if !p.sel_notify_valid || p.sel_notify_property == 0 {return nil, 0, false}
 
-	actual: xlib.Atom
+	actual_type: xlib.Atom
 	format: i32
 	nitems, after: uint
 	props: rawptr
 	status := xlib.GetWindowProperty(
-		d,
-		info.platform.helper_window,
-		prop,
-		0,
-		~int(0),
-		false,
-		xlib.Atom(xlib.AnyPropertyType),
-		&actual,
-		&format,
-		&nitems,
-		&after,
-		&props,
+		d, p.helper_window, prop, 0, ~int(0), true,
+		xlib.Atom(xlib.AnyPropertyType), &actual_type, &format, &nitems, &after, &props,
 	)
-	if status != 0 || props == nil {return {}, false}
 	defer xlib.Free(props)
+	if status != 0 || props == nil {return nil, 0, false}
 
-	data := Transfer_Data {
-		type = requested,
-		data = make([]u8, int(nitems)),
+	if actual_type == p.atoms.incr {
+		expected := 0
+		if format == 32 && nitems >= 1 {expected = int(([^]u32)(props)[0])}
+		s := &p.incr_clip
+		ideadline := unix_time_ns() + 5_000_000_000
+		if !x11_incr_begin_slot(s, nil, prop, expected, ideadline) {return nil, 0, false}
+		for unix_time_ns() < ideadline && !s.done {
+			xlib.Pending(d)
+			for xlib.QLength(d) > 0 {
+				handle_event()
+				if s.done {break}
+			}
+			if s.done {break}
+			left := ideadline - unix_time_ns()
+			if i64(left) <= 0 {break}
+			x11_clipboard_poll(d, min(i32(left / 1_000_000), 50))
+		}
+		truncated := expected > 0 && len(s.data) < expected
+		if !s.done || truncated {
+			x11_incr_reset_slot(s)
+			return nil, 0, false
+		}
+		out := make([]u8, len(s.data))
+		copy(out, s.data[:])
+		act := s.actual_type
+		if act == 0 {act = target}
+		x11_incr_reset_slot(s)
+		return out, act, true
 	}
-	for i in 0 ..< int(nitems) {data.data[i] = ([^]u8)(props)[i]}
-	return data, true
+
+	if format != 8 && format != 16 && format != 32 {return nil, 0, false}
+	nbytes := int(nitems) * (int(format) / 8)
+	out := make([]u8, nbytes)
+	copy(out, ([^]u8)(props)[:nbytes])
+	return out, actual_type, true
+}
+
+x11_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
+	p := &info.platform
+	d := p.display
+	if d == nil || p.helper_window == 0 {return {}, false}
+
+	if len(p.unix_clipboard.data) > 0 &&
+	   xlib.GetSelectionOwner(d, p.atoms.clipboard) == p.helper_window {
+		if requested == .None || requested == .Unknown || requested == p.unix_clipboard.type ||
+		   p.unix_clipboard.type == .None || p.unix_clipboard.type == .Unknown {
+			return clone_transfer_data(p.unix_clipboard), true
+		}
+		return {}, false
+	}
+
+	candidates_text := [2]xlib.Atom{p.atoms.utf8_string, p.atoms.string}
+	candidates_file := [1]xlib.Atom{p.atoms.xtext_uri_list}
+	candidates_image := [1]xlib.Atom{p.atoms.image_png}
+	candidates: []xlib.Atom
+	#partial switch requested {
+	case .File, .URL:
+		candidates = candidates_file[:]
+	case .Image:
+		candidates = candidates_image[:]
+	case:
+		candidates = candidates_text[:]
+	}
+
+	for target in candidates {
+		bytes, actual, fetched := x11_clipboard_fetch(target)
+		if !fetched {continue}
+		if actual == p.atoms.string && len(bytes) > 0 && requested != .File && requested != .URL && requested != .Image {
+			out := make([dynamic]u8)
+			for b in bytes {
+				if b < 128 {
+					append(&out, b)
+				} else {
+					enc, enc_len := utf8.encode_rune(rune(b))
+					append(&out, ..enc[:enc_len])
+				}
+			}
+			delete(bytes)
+			bytes = out[:]
+			out = {}
+			_ = out
+		}
+		typ := requested
+		if typ == .None || typ == .Unknown {
+			switch actual {
+			case p.atoms.xtext_uri_list:
+				typ = .File
+			case p.atoms.image_png:
+				typ = .Image
+			case:
+				typ = .Text
+			}
+		}
+		return Transfer_Data{data = bytes, type = typ}, true
+	}
+	return {}, false
 }
 
 // ---------------------------------------------------------------------------
@@ -1677,6 +2747,10 @@ x11_window_create_surface_ptr :: proc(
 	format: Format,
 	surface: ^Surface,
 ) -> bool {
+	if win == nil || surface == nil || w <= 0 || h <= 0 {return false}
+	if info.platform.display == nil || win.src.window == 0 {return false}
+	ch := int(layout(format).channels)
+	if ch == 0 || i64(len(data)) < i64(w) * i64(h) * i64(ch) {return false}
 	surface.data = data
 	surface.w, surface.h = w, h
 	surface.format = format
@@ -1698,7 +2772,12 @@ x11_window_create_surface_ptr :: proc(
 		0,
 	)
 	if surface.native.bitmap == nil {return false}
-	surface.native.buffer = _alloc_bytes(uint(w * h * 4))
+	surface.native.buffer = _alloc_bytes(uint(w) * uint(h) * 4)
+	if surface.native.buffer == nil {
+		xlib.DestroyImage(surface.native.bitmap)
+		surface.native.bitmap = nil
+		return false
+	}
 	surface.native.format = .BGRA8
 	return true
 }
@@ -1713,12 +2792,14 @@ x11_create_surface_ptr :: proc(
 }
 
 x11_window_blit_surface :: proc(win: ^Window, surface: ^Surface) {
-	if surface == nil || surface.native.bitmap == nil {return}
+	if win == nil || info.platform.display == nil || win.src.window == 0 {return}
+	if surface == nil || surface.native.bitmap == nil || surface.native.buffer == nil {return}
+	if surface.w <= 0 || surface.h <= 0 || win.w <= 0 || win.h <= 0 {return}
 	// Re-point the image at our buffer without copying: XImage.data is a raw pointer.
 	surface.native.bitmap.data = rawptr(surface.native.buffer)
 
 	convert_image_data(
-		surface.native.buffer[:int(surface.w * surface.h * 4)],
+		surface.native.buffer[:int(uint(surface.w) * uint(surface.h) * 4)],
 		min(win.w, surface.w),
 		min(win.h, surface.h),
 		surface.native.format,
@@ -1743,28 +2824,83 @@ x11_window_blit_surface :: proc(win: ^Window, surface: ^Surface) {
 }
 
 x11_surface_free_ptr :: proc(surface: ^Surface) {
-	if surface.native.buffer != nil {free(surface.native.buffer)}
-	if surface.native.bitmap != nil {xlib.DestroyImage(surface.native.bitmap)}
+	if surface == nil {return}
+	if surface.native.bitmap != nil {
+		surface.native.bitmap.data = nil
+		xlib.DestroyImage(surface.native.bitmap)
+		surface.native.bitmap = nil
+	}
+	if surface.native.buffer != nil {free(surface.native.buffer); surface.native.buffer = nil}
 }
 
 // ---------------------------------------------------------------------------
 // Monitors
 // ---------------------------------------------------------------------------
 
+@(private = "file")
+x11_emit_monitor_diffs :: proc(prev_nodes: [dynamic]^Monitor_Node, prev_disc: [dynamic]bool) {
+	for node := info.monitors.list.head; node != nil; node = node.next {
+		was_connected := false
+		for j in 0 ..< len(prev_nodes) {
+			if prev_nodes[j] == node {
+				was_connected = !prev_disc[j]
+				break
+			}
+		}
+		if was_connected && node.disconnected {
+			monitor_callback(info.root, &node.mon, false)
+		} else if !was_connected && !node.disconnected {
+			monitor_callback(info.root, &node.mon, true)
+		}
+	}
+}
+
 x11_poll_monitors :: proc() {
 	d := info.platform.display
-	if d == nil {return}
+	if d == nil || info.platform.xrr_opcode == 0 {return}
 	count: i32
 	root := xlib.DefaultRootWindow(d)
+
+	prev_nodes := make([dynamic]^Monitor_Node, context.temp_allocator)
+	prev_disc := make([dynamic]bool, context.temp_allocator)
+	for n := info.monitors.list.head; n != nil; n = n.next {
+		append(&prev_nodes, n)
+		append(&prev_disc, n.disconnected)
+	}
+
 	mons := xlib.XRRGetMonitors(d, root, true, &count)
-	if mons == nil || count <= 0 {return}
+	defer if mons != nil {FreeMonitors(mons)}
+	if mons == nil || count <= 0 {
+		for node := info.monitors.list.head; node != nil; node = node.next {
+			node.disconnected = true
+		}
+		info.monitors.primary = nil
+		info.platform.primary = nil
+		x11_emit_monitor_diffs(prev_nodes, prev_disc)
+		return
+	}
 
 	res := xlib.XRRGetScreenResources(d, root)
 	defer if res != nil {xlib.XRRFreeScreenResources(res)}
 
+	info.monitors.primary = nil
+	info.platform.primary = nil
+
 	for i in 0 ..< int(count) {
 		mi := &mons[i]
-		node := find_or_create_monitor_node()
+		if mi.noutput <= 0 || mi.outputs == nil {continue}
+		out_id := u64(mi.outputs[0])
+		node: ^Monitor_Node
+		for n := info.monitors.list.head; n != nil; n = n.next {
+			for j in 0 ..< int(mi.noutput) {
+				if n.platform_id == u64(mi.outputs[j]) {node = n; break}
+			}
+			if node != nil {break}
+		}
+		if node == nil {
+			node = find_or_create_monitor_node()
+			node.platform_id = out_id
+		}
 		m := &node.mon
 		m.node = node
 
@@ -1773,6 +2909,7 @@ x11_poll_monitors :: proc() {
 			n := min(len(string(name)), len(m.name) - 1)
 			for j in 0 ..< n {m.name[j] = u8(string(name)[j])}
 			m.name[n] = 0
+			xlib.Free(rawptr(name))
 		}
 
 		m.x, m.y = mi.x, mi.y
@@ -1816,11 +2953,26 @@ x11_poll_monitors :: proc() {
 	for node := info.monitors.list.head; node != nil; node = node.next {
 		found := false
 		for i in 0 ..< int(count) {
-			if node.platform_id == u64(mons[i].outputs[0]) {found = true; break}
+			if mons[i].outputs == nil {continue}
+			for j in 0 ..< int(mons[i].noutput) {
+				if node.platform_id == u64(mons[i].outputs[j]) {found = true; break}
+			}
+			if found {break}
 		}
 		node.disconnected = !found
 	}
-	xlib.Free(mons)
+
+	if info.monitors.primary == nil {
+		for node := info.monitors.list.head; node != nil; node = node.next {
+			if !node.disconnected {
+				info.monitors.primary = node
+				info.platform.primary = node
+				break
+			}
+		}
+	}
+
+	x11_emit_monitor_diffs(prev_nodes, prev_disc)
 }
 
 x11_destroy_monitors :: proc() {
@@ -1836,6 +2988,7 @@ x11_destroy_monitors :: proc() {
 }
 
 x11_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
+	if mon == nil {return false}
 	d := info.platform.display
 	actual: xlib.Atom
 	format: i32
@@ -1855,14 +3008,20 @@ x11_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
 		&after,
 		&props,
 	)
+	defer xlib.Free(props)
 	if status == 0 && props != nil && nitems >= 4 {
-		defer xlib.Free(props)
 		wa := ([^]c.long)(props)
-		if x != nil {x^ = i32(wa[0])}
-		if y != nil {y^ = i32(wa[1])}
-		if width != nil {width^ = i32(wa[2])}
-		if height != nil {height^ = i32(wa[3])}
-		return true
+		x0 := max(mon.x, i32(wa[0]))
+		y0 := max(mon.y, i32(wa[1]))
+		x1 := min(mon.x + mon.mode.w, i32(wa[0]) + i32(wa[2]))
+		y1 := min(mon.y + mon.mode.h, i32(wa[1]) + i32(wa[3]))
+		if x1 > x0 && y1 > y0 {
+			if x != nil {x^ = x0}
+			if y != nil {y^ = y0}
+			if width != nil {width^ = x1 - x0}
+			if height != nil {height^ = y1 - y0}
+			return true
+		}
 	}
 	if x != nil {x^ = mon.x}
 	if y != nil {y^ = mon.y}
@@ -1872,27 +3031,60 @@ x11_monitor_workarea :: proc(mon: ^Monitor, x, y, width, height: ^i32) -> bool {
 }
 
 x11_monitor_get_modes :: proc(mon: ^Monitor, count: ^int) -> [^]Monitor_Mode {
+	if count == nil {return nil}
 	count^ = 0
+	if mon == nil || mon.node == nil {return nil}
 	d := info.platform.display
+	if d == nil {return nil}
 	res := xlib.XRRGetScreenResources(d, xlib.DefaultRootWindow(d))
 	if res == nil {return nil}
 	defer xlib.XRRFreeScreenResources(res)
 
-	modes := make([]Monitor_Mode, res.nmode)
+	allowed: [^]xlib.RRMode
+	nallowed: i32
+	out := xlib.XRRGetOutputInfo(d, res, xlib.RROutput(mon.node.platform_id))
+	defer if out != nil {xlib.XRRFreeOutputInfo(out)}
+	if out != nil {
+		allowed = out.modes
+		nallowed = out.nmode
+	}
+
+	modes := make([dynamic]Monitor_Mode)
+	defer if len(modes) == 0 {delete(modes)}
 	for i in 0 ..< int(res.nmode) {
 		m := &res.modes[i]
-		modes[i].w, modes[i].h = i32(m.width), i32(m.height)
-		if m.hTotal > 0 && m.vTotal > 0 {
-			modes[i].refresh_rate = f32(m.dotClock) / (f32(m.hTotal) * f32(m.vTotal))
+		if nallowed > 0 {
+			found := false
+			for j in 0 ..< int(nallowed) {
+				if allowed[j] == m.id {found = true; break}
+			}
+			if !found {continue}
 		}
-		modes[i].red, modes[i].green, modes[i].blue = 8, 8, 8
+		mode := Monitor_Mode{}
+		mode.w, mode.h = i32(m.width), i32(m.height)
+		if m.hTotal > 0 && m.vTotal > 0 {
+			mode.refresh_rate = f32(m.dotClock) / (f32(m.hTotal) * f32(m.vTotal))
+		}
+		mode.red, mode.green, mode.blue = 8, 8, 8
+		dup := false
+		for existing in modes {
+			if existing.w == mode.w && existing.h == mode.h &&
+			   existing.refresh_rate == mode.refresh_rate {dup = true; break}
+		}
+		if !dup {append(&modes, mode)}
 	}
-	count^ = int(res.nmode)
-	return raw_data(modes)
+	if len(modes) == 0 {return nil}
+	out_modes := make([]Monitor_Mode, len(modes))
+	copy(out_modes, modes[:])
+	delete(modes)
+	count^ = len(out_modes)
+	return raw_data(out_modes)
 }
 
 x11_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
+	if mon == nil || mon.node == nil || ramp == nil {return false}
 	d := info.platform.display
+	if d == nil {return false}
 	crtc := xlib.RRCrtc(mon.node.platform_id2)
 	if crtc == 0 {return false}
 	size := GetCrtcGammaSize(d, crtc)
@@ -1916,11 +3108,14 @@ x11_monitor_get_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
 }
 
 x11_monitor_set_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
+	if mon == nil || mon.node == nil || ramp == nil {return false}
 	d := info.platform.display
+	if d == nil {return false}
 	crtc := xlib.RRCrtc(mon.node.platform_id2)
-	if crtc == 0 || ramp == nil {return false}
+	if crtc == 0 {return false}
 	size := GetCrtcGammaSize(d, crtc)
-	if size <= 0 || int(size) != len(ramp.red) {return false}
+	if size <= 0 || int(size) != len(ramp.red) || int(size) != len(ramp.green) ||
+	   int(size) != len(ramp.blue) {return false}
 	g := XRRCrtcGamma {
 		size  = size,
 		red   = raw_data(ramp.red),
@@ -1932,11 +3127,13 @@ x11_monitor_set_gamma_ramp :: proc(mon: ^Monitor, ramp: ^Gamma_Ramp) -> bool {
 }
 
 x11_monitor_set_gamma :: proc(mon: ^Monitor, gamma: f32) -> bool {
+	if mon == nil || mon.node == nil {return false}
 	d := info.platform.display
+	if d == nil {return false}
 	crtc := xlib.RRCrtc(mon.node.platform_id2)
 	if crtc == 0 {return false}
 	size := GetCrtcGammaSize(d, crtc)
-	if size <= 0 {return false}
+	if size <= 1 {return false}
 	r := make([]u16, int(size)); defer delete(r)
 	g := make([]u16, int(size)); defer delete(g)
 	b := make([]u16, int(size)); defer delete(b)
@@ -1962,6 +3159,7 @@ x11_monitor_request_mode :: proc(
 ) -> bool {
 	if mon == nil || mode == nil || mon.node == nil {return false}
 	d := info.platform.display
+	if d == nil {return false}
 	root := xlib.DefaultRootWindow(d)
 	res := xlib.XRRGetScreenResources(d, root)
 	if res == nil {return false}
@@ -2038,10 +3236,14 @@ foreign import xlib_direct "system:X11"
 foreign xlib_direct {
 	@(link_name = "XCloseIM")
 	p_CloseIM :: proc(im: xlib.XIM) -> i32 ---
+	@(link_name = "XDestroyIC")
+	p_DestroyIC :: proc(ic: xlib.XIC) ---
 }
 
 @(default_calling_convention = "c", link_prefix = "XRR")
 foreign xrandr {
+	SelectInput :: proc(dpy: ^xlib.Display, window: xlib.Window, mask: i32) ---
+	FreeMonitors :: proc(mons: [^]xlib.XRRMonitorInfo) ---
 	GetCrtcGammaSize :: proc(dpy: ^xlib.Display, crtc: xlib.RRCrtc) -> i32 ---
 	GetCrtcGamma :: proc(dpy: ^xlib.Display, crtc: xlib.RRCrtc) -> ^XRRCrtcGamma ---
 	SetCrtcGamma :: proc(dpy: ^xlib.Display, crtc: xlib.RRCrtc, gamma: ^XRRCrtcGamma) ---
@@ -2076,6 +3278,9 @@ window_wayland :: proc(win: ^Window) -> rawptr {
 key_map_phys :: proc(key: Key) -> Key {
 	if info.platform.use_wayland {return key}
 	keycode := api_keycodes_for(key)
+	if keycode != 0 {
+		if mapped := key_from_api(u32(keycode)); mapped != .None {return mapped}
+	}
 	sym := xlib.KeycodeToKeysym(info.platform.display, keycode, 0)
 	#partial switch sym {
 	case .XK_BackSpace:
@@ -2285,11 +3490,31 @@ load_glx_procs :: proc() {
 }
 
 x11_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
-	vi := info.platform.gl_visual
-	if vi == nil {return nil}
+	p := &info.platform
+	d := p.display
+	if d == nil {return nil}
+	vi := p.gl_visual
+	varr: [^]xlib.XVisualInfo
+	if vi == nil {
+		tmpl := xlib.XVisualInfo{}
+		tmpl.visualid = xlib.VisualIDFromVisual(xlib.DefaultVisual(d, p.screen))
+		tmpl.screen = p.screen
+		n: i32
+		varr = xlib.GetVisualInfo(d, {.VisualIDMask, .VisualScreenMask}, &tmpl, &n)
+		if varr == nil || n <= 0 {
+			if varr != nil {xlib.Free(varr)}
+			return nil
+		}
+		vi = &varr[0]
+	}
+	share := GLX_Context(nil)
+	if hints != nil && hints.share != nil && hints.share.kind == .GLX {
+		share = hints.share.ctx
+	}
 	ctx := new(GL_Context)
 	ctx.kind = .GLX
-	ctx.ctx = CreateContext(info.platform.display, vi, nil, true)
+	ctx.ctx = CreateContext(d, vi, share, true)
+	if varr != nil {xlib.Free(varr)}
 	if ctx.ctx == nil {
 		free(ctx)
 		return nil
@@ -2299,21 +3524,37 @@ x11_create_context_opengl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 
 x11_delete_context_opengl :: proc(ctx: ^GL_Context) {
 	if ctx == nil {return}
-	if ctx.ctx != nil {DestroyContext(info.platform.display, ctx.ctx)}
-	free(ctx)
+	x11_ctx_clear_windows(ctx)
+	x11_ctx_ref_drop(ctx)
+	x11_destroy_gl_context_obj(ctx)
+}
+
+x11_extension_in_list :: proc(list: string, ext: string) -> bool {
+	for tok in strings.fields(list, context.temp_allocator) {
+		if tok == ext {return true}
+	}
+	return false
 }
 
 x11_window_set_context_opengl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
+	if win == nil || info.platform.display == nil {return false}
 	if ctx == nil {
 		MakeCurrent(info.platform.display, GLX_Drawable(0), GLX_Context(nil))
-		win.src.gl_context = nil
+		x11_release_window_context(win)
 		return true
+	}
+	if ctx.kind != .GLX {return false}
+	if win.src.gl_context == ctx {
+		return i32(MakeCurrent(info.platform.display, GLX_Drawable(uint(win.src.window)), ctx.ctx)) != 0
 	}
 	if i32(MakeCurrent(info.platform.display, GLX_Drawable(uint(win.src.window)), ctx.ctx)) ==
 	   0 {
 		return false
 	}
+	old := win.src.gl_context
 	win.src.gl_context = ctx
+	x11_ctx_ref_add(ctx)
+	if old != nil {x11_release_ctx(old)}
 	return true
 }
 
@@ -2353,9 +3594,10 @@ x11_window_swap_interval_opengl :: proc(win: ^Window, interval: i32) {
 x11_get_proc_address_opengl :: proc(name: cstring) -> rawptr {return GetProcAddress(name)}
 
 x11_extension_supported_opengl :: proc(ext: string) -> bool {
+	if info.platform.display == nil {return false}
 	exts := QueryExtensionsString(info.platform.display, info.platform.screen)
 	if exts == nil {return false}
-	return strings.contains(string(exts), ext)
+	return x11_extension_in_list(string(exts), ext)
 }
 
 // ---------------------------------------------------------------------------
@@ -2378,5 +3620,6 @@ foreign xext {
 	SyncIntToValue :: proc(value: ^XSyncValue, i: i32) ---
 	SyncSetCounter :: proc(display: ^xlib.Display, counter: XSyncCounter, value: XSyncValue) -> xlib.Status ---
 	SyncCreateCounter :: proc(display: ^xlib.Display, value: XSyncValue) -> XSyncCounter ---
+	SyncDestroyCounter :: proc(display: ^xlib.Display, counter: XSyncCounter) -> xlib.Status ---
 }
 }
