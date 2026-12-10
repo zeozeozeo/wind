@@ -3,7 +3,7 @@
 
 package wind
 
-ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, false)
+ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, true)
 
 import "core:c"
 import "core:math"
@@ -3930,9 +3930,7 @@ key_map_phys :: proc(key: Key) -> Key {
 
 @(private = "file")
 api_keycodes_for :: proc(key: Key) -> xlib.KeyCode {
-	k := u16(key)
-	if k >= KEY_FINAL {return 0}
-	return xlib.KeyCode(info.api_keycodes[k])
+	return xlib.KeyCode(key_to_api(key))
 }
 
 // ---------------------------------------------------------------------------

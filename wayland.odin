@@ -13,6 +13,8 @@ import "core:sys/posix"
 import "core:unicode/utf8"
 import egl "vendor:egl"
 
+WL_ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, true)
+
 when ODIN_PLATFORM_SUBTARGET != .Android {
 // ---------------------------------------------------------------------------
 // libwayland-client ABI
@@ -2389,6 +2391,9 @@ Wayland_Window :: struct {
 	wl_buffer_h:       i32,
 	wl_pending_w:      i32,
 	wl_pending_h:      i32,
+	wl_ack_serial:     u32,
+	wl_ack_pending:    bool,
+	wl_resizing:       bool,
 	wl_configured:     bool,
 	wl_mapped:         bool,
 	wl_hidden:         bool,
@@ -3343,6 +3348,27 @@ wl_acquire_write_buffer :: proc(win: ^Window) -> (data: [^]u8, idx: bool, ok: bo
 }
 
 @(private = "file")
+wl_ack_pending_configure :: proc(win: ^Window) {
+	if win == nil {return}
+	ws := &win.src
+	if !ws.wl_ack_pending {return}
+	ws.wl_ack_pending = false
+	serial := ws.wl_ack_serial
+	ws.wl_ack_serial = 0
+	if serial != 0 && ws.wl_xdg_surface != nil {
+		xdg_surface_ack_configure(ws.wl_xdg_surface, serial)
+	}
+}
+
+@(private = "file")
+wl_flush_pending_acks :: proc() {
+	if !WL_ADVANCED_SMOOTH_RESIZE {return}
+	for _, w in info.platform.wl_windows {
+		wl_ack_pending_configure(w)
+	}
+}
+
+@(private = "file")
 wl_commit_swb :: proc(win: ^Window, idx: bool) -> bool {
 	ws := &win.src
 	buf := wl_buf_ptr(ws, idx)
@@ -3358,6 +3384,7 @@ wl_commit_swb :: proc(win: ^Window, idx: bool) -> bool {
 	lw := ws.wl_buffer_w / scale
 	lh := ws.wl_buffer_h / scale
 	wl_surface_damage(ws.wl_surface, 0, 0, min(win.w, lw), min(win.h, lh))
+	wl_ack_pending_configure(win)
 	wl_surface_commit(ws.wl_surface)
 	ws.wl_released[idx ? 1 : 0] = false
 	ws.wl_active_b = idx
@@ -5418,10 +5445,14 @@ libdecor_frame_configure :: proc "c" (
 	}
 	ws.wl_configured = true
 
-	if win.w != width || win.h != height {
+	size_changed := win.w != width || win.h != height
+	if size_changed {
 		win.w, win.h = width, height
 		ws.wl_pending_w, ws.wl_pending_h = width, height
 		window_resized_callback(win, width, height)
+		if WL_ADVANCED_SMOOTH_RESIZE {
+			window_refresh_callback(win, 0, 0, width, height)
+		}
 	}
 
 	if maximized && !old_maximized {
@@ -5492,7 +5523,12 @@ xdg_surface_configure :: proc "c" (data: rawptr, surface: ^Xdg_Surface, serial: 
 	if win == nil {return}
 	ws := &win.src
 	ws.wl_configured = true
-	xdg_surface_ack_configure(surface, serial)
+	if WL_ADVANCED_SMOOTH_RESIZE {
+		ws.wl_ack_serial = serial
+		ws.wl_ack_pending = true
+	} else {
+		xdg_surface_ack_configure(surface, serial)
+	}
 	size_changed := false
 	if ws.wl_pending_w > 0 && ws.wl_pending_h > 0 {
 		if ws.wl_pending_w != win.w || ws.wl_pending_h != win.h {
@@ -5510,6 +5546,9 @@ xdg_surface_configure :: proc "c" (data: rawptr, surface: ^Xdg_Surface, serial: 
 	if ws.gl_context != nil {ws.wl_mapped = true}
 	xdg_surface_set_window_geometry(surface, 0, 0, win.w, win.h)
 	if size_changed {window_resized_callback(win, win.w, win.h)}
+	if WL_ADVANCED_SMOOTH_RESIZE && (ws.wl_resizing || size_changed) {
+		window_refresh_callback(win, 0, 0, win.w, win.h)
+	}
 	if ws.gl_context == nil && !ws.wl_expect_gl && !ws.wl_hidden {
 		if !ws.wl_mapped || size_changed {wl_window_commit_buffer(win)}
 	}
@@ -5527,7 +5566,8 @@ xdg_toplevel_configure :: proc "c" (
 	if win == nil {return}
 	ws := &win.src
 	ws.wl_pending_w, ws.wl_pending_h = width, height
-	maximized, fullscreen, activated, suspended := false, false, false, false
+	maximized, fullscreen, activated, suspended, resizing :=
+		false, false, false, false, false
 	if states != nil && states.data != nil {
 		count := int(states.size / 4)
 		vals := ([^]u32)(states.data)
@@ -5541,11 +5581,14 @@ xdg_toplevel_configure :: proc "c" (
 				activated = true
 			case XDG_TOPLEVEL_STATE_SUSPENDED:
 				suspended = true
+			case XDG_TOPLEVEL_STATE_RESIZING:
+				resizing = true
 			}
 		}
 	}
 	old_maximized, old_minimized := ws.wl_maximized, ws.wl_minimized
 	ws.wl_maximized, ws.wl_fullscreen = maximized, fullscreen
+	ws.wl_resizing = resizing
 	if suspended {
 		ws.wl_suspended = true
 		ws.wl_minimized = true
@@ -6337,6 +6380,9 @@ wl_window_close :: proc(win: ^Window) {
 	ws.wl_buffer_w, ws.wl_buffer_h = 0, 0
 	ws.wl_frame_pending = false
 	ws.wl_pending_commit = false
+	ws.wl_ack_pending = false
+	ws.wl_ack_serial = 0
+	ws.wl_resizing = false
 	if ws.wl_frac_obj != nil {wp_fractional_scale_destroy(ws.wl_frac_obj); ws.wl_frac_obj = nil}
 	if ws.wl_libdecor_frame != nil {
 		if libdecor_frame_unref != nil {libdecor_frame_unref(ws.wl_libdecor_frame)}
@@ -6365,6 +6411,7 @@ wl_poll_events :: proc() {
 	d := p.wl_display
 	if d == nil {return}
 	if wl_check_display_error(d) {return}
+	wl_flush_pending_acks()
 
 	// Let libdecor process its own queue first
 	if p.wl_libdecor != nil {wl_libdecor_dispatch(0)}
@@ -6414,7 +6461,9 @@ wl_poll_events :: proc() {
 wl_wait_for_event :: proc(wait_ms: i32) {
 	p := &info.platform
 	d := p.wl_display
-	if d == nil || wait_ms == 0 {return}
+	if d == nil {return}
+	wl_flush_pending_acks()
+	if wait_ms == 0 {return}
 	if wl_check_display_error(d) {return}
 
 	if p.wl_event_wait_stop[0] == 0 && p.wl_event_wait_stop[1] == 0 {
@@ -7616,6 +7665,7 @@ wl_window_swap_buffers_egl :: proc(win: ^Window) {
 	if win.src.wl_hidden {return}
 	surf := wl_win_egl_surface(win)
 	if surf == nil {return}
+	wl_ack_pending_configure(win)
 	if egl.SwapBuffers(ctx.egl_display, surf) {
 		win.src.wl_mapped = true
 	}

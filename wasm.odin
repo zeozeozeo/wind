@@ -34,6 +34,7 @@ Platform_Info :: struct {
 	primary:          ^Monitor_Node,
 	cursors:          [MOUSE_ICON_COUNT]string,
 	hidden_cursor:    string,
+	keycodes:         map[string]Key,
 
 	// Last pointer position seen, in client coordinates.
 	mouse_x, mouse_y: i32,
@@ -391,14 +392,6 @@ key_table := [?]struct {
 }
 
 @(private = "file")
-key_index :: proc(code: string) -> int {
-	for entry, i in key_table {
-		if entry.code == code {return i}
-	}
-	return -1
-}
-
-@(private = "file")
 key_from_string :: proc(s: string) -> Key {
 	if len(s) == 0 {return .None}
 	r, _ := utf8.decode_rune(s)
@@ -447,27 +440,17 @@ key_from_string :: proc(s: string) -> Key {
 
 @(private = "file")
 event_key :: proc(e: wasm_js.Event) -> Key {
-	i := key_index(e.key.code)
-	if i >= 0 && i < 256 {
-		k := info.keycodes[i]
-		if k != .None {return k}
-	}
+	if k, ok := info.platform.keycodes[e.key.code]; ok && k != .None {return k}
 	return key_from_string(e.key.key)
 }
 
 platform_init_keycodes :: proc() {
-	for i in 0 ..< 256 {info.keycodes[i] = .None}
+	p := &info.platform
+	if p.keycodes != nil {delete(p.keycodes)}
+	p.keycodes = make(map[string]Key, len(key_table))
 	for entry, i in key_table {
-		if i < 256 {info.keycodes[i] = entry.key}
-	}
-
-	for i in int(Key.Space) ..< int(Key.Count) {
-		for y in 0 ..< 256 {
-			if info.keycodes[y] == Key(i) {
-				info.api_keycodes[i] = u32(y)
-				break
-			}
-		}
+		p.keycodes[entry.code] = entry.key
+		register_keycode(u32(i), entry.key)
 	}
 	reset_key()
 }
@@ -545,6 +528,7 @@ platform_deinit :: proc() {
 
 	destroy_transfer_data(p.owned_clipboard)
 	p.owned_clipboard = {}
+	if p.keycodes != nil {delete(p.keycodes); p.keycodes = nil}
 	node := p.dnd_root
 	for node != nil {
 		next := node.next

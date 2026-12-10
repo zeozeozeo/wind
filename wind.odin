@@ -950,8 +950,8 @@ Info :: struct {
 	event_len:              i32,
 	queue_events:           bool,
 	polled_events:          bool,
-	keycodes:               [256]Key,
-	api_keycodes:           [KEY_FINAL]u32,
+	keycodes:               map[u32]Key,
+	api_keycodes:           map[Key]u32,
 	stop_check_events_flag: bool,
 	raw_mouse:              bool,
 	monitors:               Monitors,
@@ -992,6 +992,7 @@ init :: proc(class_name: string = "wind", flags: Init_Flags = {}) -> Error {
 	if platform_init(class_name, flags) != 0 {
 		debug_report(.Error, .Platform, "failed to initialize global context")
 		platform_deinit()
+		free_keycode_maps()
 		info^ = {}
 		info = nil
 		return .Platform
@@ -1023,6 +1024,7 @@ destroy :: proc() {
 	destroy_monitors()
 	debug_report(.Info, .Platform, "global context deinitialized")
 	platform_deinit()
+	free_keycode_maps()
 
 	info.root = nil
 	info.cur = nil
@@ -1408,17 +1410,36 @@ reset_key :: proc() {
 	}
 }
 
+@(private)
+register_keycode :: proc(code: u32, key: Key) {
+	if info == nil {return}
+	if info.keycodes == nil {info.keycodes = make(map[u32]Key, 128)}
+	if info.api_keycodes == nil {info.api_keycodes = make(map[Key]u32, 128)}
+	info.keycodes[code] = key
+	if cur, ok := info.api_keycodes[key]; !ok || code < cur {
+		info.api_keycodes[key] = code
+	}
+}
+
+@(private)
+free_keycode_maps :: proc() {
+	if info == nil {return}
+	if info.keycodes != nil {delete(info.keycodes); info.keycodes = nil}
+	if info.api_keycodes != nil {delete(info.api_keycodes); info.api_keycodes = nil}
+}
+
 @(require_results)
 key_from_api :: proc(keycode: u32) -> Key {
-	if keycode >= len(info.keycodes) {return .None}
-	return info.keycodes[keycode]
+	if info == nil {return .None}
+	key, ok := info.keycodes[keycode]
+	return ok ? key : .None
 }
 
 @(require_results)
 key_to_api :: proc(key: Key) -> u32 {
-	k := u16(key)
-	if k >= KEY_FINAL {return 0}
-	return info.api_keycodes[k]
+	if info == nil {return 0}
+	code, ok := info.api_keycodes[key]
+	return ok ? code : 0
 }
 
 // ---------------------------------------------------------------------------

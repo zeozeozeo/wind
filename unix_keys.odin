@@ -134,16 +134,6 @@ key_table := [?]struct {
 }
 
 init_keycodes :: proc() {
-	for i in 0 ..< 256 {info.keycodes[i] = .None}
-	for entry in key_table {info.keycodes[entry.code] = entry.key}
-
-	for i in 0 ..< int(Key.Count) {
-		for y in 0 ..< 256 {
-			if info.keycodes[y] == Key(i) {
-				info.api_keycodes[i] = u32(y)
-				break
-			}
-		}
-	}
+	for entry in key_table {register_keycode(u32(entry.code), entry.key)}
 	reset_key()
 }

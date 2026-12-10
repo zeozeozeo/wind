@@ -1598,16 +1598,7 @@ ios_key_table := [?]struct {
 }
 
 platform_init_keycodes :: proc() {
-	for i in 0 ..< 256 {info.keycodes[i] = .None}
-	for entry in ios_key_table {info.keycodes[entry.code] = entry.key}
-	for i in int(Key.Space) ..< int(Key.Count) {
-		for y in 0 ..< 256 {
-			if info.keycodes[y] == Key(i) {
-				info.api_keycodes[i] = u32(y)
-				break
-			}
-		}
-	}
+	for entry in ios_key_table {register_keycode(u32(entry.code), entry.key)}
 	reset_key()
 }
 

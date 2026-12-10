@@ -3,7 +3,7 @@
 
 package wind
 
-WIN_ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, false)
+WIN_ADVANCED_SMOOTH_RESIZE :: #config(ADVANCED_SMOOTH_RESIZE, true)
 
 // Not exposed by core:sys/windows.
 @(private = "file")
@@ -463,17 +463,7 @@ key_table := [?]struct {
 }
 
 platform_init_keycodes :: proc() {
-	for i in 0 ..< 256 {info.keycodes[i] = .None}
-	for entry in key_table {info.keycodes[entry.vk] = entry.key}
-
-	for i in 0 ..< int(Key.Count) {
-		for y in 0 ..< 256 {
-			if info.keycodes[y] == Key(i) {
-				info.api_keycodes[i] = u32(y)
-				break
-			}
-		}
-	}
+	for entry in key_table {register_keycode(u32(entry.vk), entry.key)}
 	reset_key()
 }
 
@@ -3068,7 +3058,7 @@ key_map_phys :: proc(key: Key) -> Key {
 	if key == .None || key >= .Delete {return key}
 
 	vk := win.UINT(0)
-	if u16(key) < KEY_FINAL {vk = win.UINT(info.api_keycodes[u16(key)])}
+	vk = win.UINT(key_to_api(key))
 	if vk == 0 {return key}
 	ch := win.MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)
 	if ch >= 32 && ch < 127 {

@@ -46,7 +46,7 @@ Usage examples are available in [examples](./examples)
 
 ## License
 
-Platform-specific code (which is the bulk of a windowing abstraction library) is derived from [RGFW](https://github.com/ColleagueRiley/RGFW) which follows the Zlib/libPNG license:
+Platform-specific code for X11, Wayland, Windows, MacOS and WASM and the base API is derived (with heavy modification) from [RGFW](https://github.com/ColleagueRiley/RGFW) which follows the Zlib/libPNG license:
 
 ```
 Permission is granted to anyone to use this software for any purpose,

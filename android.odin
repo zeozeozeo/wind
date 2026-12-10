@@ -1256,15 +1256,6 @@ android_key_table := [?]struct {
 }
 
 @(private = "file")
-android_key_from_code :: proc(code: i32) -> Key {
-	if code < 0 {return .None}
-	for entry in android_key_table {
-		if entry.code == code {return entry.key}
-	}
-	return .None
-}
-
-@(private = "file")
 android_key_char :: proc(code: i32, shift, caps: bool) -> u32 {
 	upper := shift != caps
 	if code >= 29 && code <= 54 { 	// A..Z
@@ -1369,10 +1360,10 @@ android_modifiers :: proc(meta: i32) -> Key_Modifiers {
 }
 
 platform_init_keycodes :: proc() {
-	for i in 0 ..< 256 {info.keycodes[i] = .None}
 	for entry in android_key_table {
-		if entry.code >= 0 && entry.code < 256 {info.keycodes[entry.code] = entry.key}
+		if entry.code >= 0 {register_keycode(u32(entry.code), entry.key)}
 	}
+	reset_key()
 }
 
 // ---------------------------------------------------------------------------
@@ -2434,7 +2425,7 @@ android_handle_key :: proc(win: ^Window, event: Android_Key_Event_Norm) -> i32 {
 		if code > 0 {key_char_callback(win, u32(code))}
 		return 1
 	}
-	key := android_key_from_code(code)
+	key := key_from_api(u32(code))
 	if key == .None {return 0}
 
 	win.internal.mod = android_modifiers(meta)
@@ -2953,7 +2944,7 @@ android_poll_java_input :: proc() {
 			meta := i32((v >> 18) & 0xfffff)
 			unicode := u32((v >> 38) & 0x1f_ffff)
 			win.internal.mod = android_modifiers(meta)
-			key := android_key_from_code(code)
+			key := key_from_api(u32(code))
 			if key == .None {continue}
 			key_callback(win, key, win.internal.mod, repeat, pressed)
 			if pressed {
