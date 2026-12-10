@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"><title>wind wasm cube</title>
+<style>
+	html, body { margin: 0; padding: 0; overflow: hidden; background: #111; }
+	canvas { display: block; position: fixed; left: 0; top: 0; }
+	#console { display: none; }
+</style>
+</head>
+<body>
+<pre id="console"></pre>
+<script src="odin.js"></script>
+<script>
+window.odin.runWasm("main.wasm", document.getElementById("console"))
+	.catch(e => console.error("WASM LOAD ERROR", e));
+</script>
+</body>
+</html>

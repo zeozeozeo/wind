@@ -21,12 +21,30 @@ foreign import libsystem "system:System"
 foreign import core_foundation "system:CoreFoundation.framework"
 foreign import carbon "system:Carbon.framework"
 foreign import core_graphics "system:CoreGraphics.framework"
-foreign import iokit "system:IOKit.framework"
+foreign import gamecontroller "system:GameController.framework"
+foreign import core_haptics "system:CoreHaptics.framework"
 
 @(default_calling_convention = "c")
 foreign libsystem {
 	dlsym :: proc(handle: rawptr, symbol: cstring) -> rawptr ---
 	dlopen :: proc(path: cstring, mode: c.int) -> rawptr ---
+}
+
+@(default_calling_convention = "c")
+foreign core_haptics {
+	CHHapticEventTypeHapticContinuous:             rawptr
+	CHHapticEventParameterIDHapticIntensity:       rawptr
+	CHHapticEventParameterIDHapticSharpness:       rawptr
+	CHHapticDynamicParameterIDHapticIntensityControl: rawptr
+}
+
+@(default_calling_convention = "c")
+foreign gamecontroller {
+	GCHapticsLocalityDefault:      rawptr
+	GCHapticsLocalityAll:          rawptr
+	GCHapticsLocalityHandles:      rawptr
+	GCHapticsLocalityLeftHandle:   rawptr
+	GCHapticsLocalityRightHandle:  rawptr
 }
 
 @(private = "file")
@@ -43,25 +61,6 @@ foreign core_foundation {
 	CFRunLoopGetMain :: proc() -> rawptr ---
 	CFRunLoopRunInMode :: proc(mode: rawptr, seconds: f64, return_after_sources: bool) -> i32 ---
 	kCFRunLoopDefaultMode: rawptr
-}
-
-@(default_calling_convention = "c")
-foreign iokit {
-	IOHIDManagerCreate :: proc(allocator: rawptr, options: u32) -> rawptr ---
-	IOHIDManagerOpen :: proc(manager: rawptr, options: u32) -> i32 ---
-	IOHIDManagerCopyDevices :: proc(manager: rawptr) -> rawptr ---
-	IOHIDManagerScheduleWithRunLoop :: proc(manager: rawptr, runloop: rawptr, mode: rawptr) ---
-	IOHIDDeviceGetPrimaryUsagePage :: proc(device: rawptr) -> c.int32_t ---
-	IOHIDDeviceGetPrimaryUsage :: proc(device: rawptr) -> c.int32_t ---
-	IOHIDDeviceCopyMatchingElements :: proc(device: rawptr, matching: rawptr, options: u32) -> rawptr ---
-	IOHIDDeviceCopyValue :: proc(device: rawptr, element: rawptr) -> rawptr ---
-	IOHIDElementGetType :: proc(element: rawptr) -> u32 ---
-	IOHIDElementGetUsagePage :: proc(element: rawptr) -> c.int32_t ---
-	IOHIDElementGetUsage :: proc(element: rawptr) -> c.int32_t ---
-	IOHIDElementGetLogicalMin :: proc(element: rawptr) -> c.int32_t ---
-	IOHIDElementGetLogicalMax :: proc(element: rawptr) -> c.int32_t ---
-	IOHIDValueGetIntegerValue :: proc(value: rawptr) -> c.int64_t ---
-	IOHIDValueGetFloatValue :: proc(value: rawptr) -> f64 ---
 }
 
 @(default_calling_convention = "c", link_prefix = "CG")
@@ -2053,7 +2052,6 @@ platform_poll_events :: proc() {
 		}
 		objc.Application_sendEvent(p.app, e)
 	}
-	macos_poll_hid_gamepads()
 	macos_poll_low_memory()
 	poll_gamepad_events()
 }
@@ -3253,179 +3251,460 @@ platform_egl_context_get_surface :: proc(ctx: ^GL_Context) -> rawptr {
 	_ = ctx
 	return nil
 }
-
 // ---------------------------------------------------------------------------
-// Gamepads (IOKit HID)
+// Gamepads (GameController + CoreHaptics)
 // ---------------------------------------------------------------------------
 
 @(private = "file")
-mac_hid_manager: rawptr
-
-@(private = "file")
-macos_hid_manager :: proc() -> rawptr {
-	if mac_hid_manager != nil {return mac_hid_manager}
-	m := IOHIDManagerCreate(nil, 0)
-	if m == nil {return nil}
-	IOHIDManagerOpen(m, 0)
-	IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), kCFRunLoopDefaultMode)
-	mac_hid_manager = m
-	return m
+Mac_Haptic_Player :: struct {
+	locality: ^objc.Object, // retained NSString locality
+	engine:   ^objc.Object,
+	player:   ^objc.Object,
 }
 
 @(private = "file")
-macos_poll_hid_gamepads :: proc() {
-	if macos_hid_manager() == nil {return}
-	CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true)
+Mac_Haptic_Cache :: struct {
+	controller: ^objc.Object,
+	players:    [3]Mac_Haptic_Player, // 0=leftHandle, 1=rightHandle, 2=single handles
 }
 
 @(private = "file")
-macos_gamepad_device_at :: proc(index: int) -> (device: rawptr, owned: rawptr) {
-	manager := macos_hid_manager()
-	if manager == nil {return nil, nil}
-	devices := IOHIDManagerCopyDevices(manager)
-	if devices == nil {return nil, nil}
-	n := int(CFArrayGetCount(devices))
+mac_haptic_cache: [16]Mac_Haptic_Cache
+
+@(private = "file")
+mac_gc_msg_send_ptr: rawptr
+
+@(private = "file")
+mac_gc_msg_send :: proc() -> rawptr {
+	if mac_gc_msg_send_ptr == nil {
+		mac_gc_msg_send_ptr = dlsym(RTLD_DEFAULT, "objc_msgSend")
+	}
+	return mac_gc_msg_send_ptr
+}
+
+@(private = "file")
+mac_gc_responds :: proc(obj: ^objc.Object, sel: cstring) -> bool {
+	if obj == nil {return false}
+	return bool(objc.respondsToSelector(obj, objc.sel_registerName(sel)))
+}
+
+@(private = "file")
+mac_gc_child :: proc(obj: ^objc.Object, sel: cstring) -> ^objc.Object {
+	if obj == nil || !mac_gc_responds(obj, sel) {return nil}
+	ptr := mac_gc_msg_send()
+	if ptr == nil {return nil}
+	f := (proc "c" (recv: ^objc.Object, sel: objc.SEL) -> ^objc.Object)(ptr)
+	return f(obj, objc.sel_registerName(sel))
+}
+
+@(private = "file")
+mac_gc_release :: proc(obj: ^objc.Object) {
+	if obj != nil {ns_send(nil, (^objc.Object)(obj), "release")}
+}
+
+@(private = "file")
+mac_gc_retain :: proc(obj: ^objc.Object) -> ^objc.Object {
+	if obj == nil {return nil}
+	return ns_send(^objc.Object, obj, "retain")
+}
+
+@(private = "file")
+mac_gc_profile :: proc(controller: ^objc.Object) -> ^objc.Object {
+	if controller == nil {return nil}
+	if mac_gc_responds(controller, "dualSenseGamepad") {
+		profile := mac_gc_child(controller, "dualSenseGamepad")
+		if profile != nil {return profile}
+	}
+	return mac_gc_child(controller, "extendedGamepad")
+}
+
+@(private = "file")
+mac_gc_controllers :: proc() -> ^objc.Object {
+	cls := objc.objc_lookUpClass("GCController")
+	if cls == nil {return nil}
+	if !bool(ns_send(objc.BOOL, (^objc.Object)(rawptr(cls)), "respondsToSelector:", objc.sel_registerName("controllers"))) {
+		return nil
+	}
+	return ns_send(^objc.Object, (^objc.Object)(rawptr(cls)), "controllers")
+}
+
+@(private = "file")
+mac_gc_controller_at :: proc(index: int) -> (controller: ^objc.Object, profile: ^objc.Object) {
+	controllers := mac_gc_controllers()
+	if controllers == nil {return nil, nil}
+	count := int(ns_send(objc.UInteger, controllers, "count"))
 	seen := 0
-	for i in 0 ..< n {
-		dev := CFArrayGetValueAtIndex(devices, c.long(i))
-		if dev == nil {continue}
-		if IOHIDDeviceGetPrimaryUsagePage(dev) != 1 {continue} 	// Generic Desktop
-		usage := IOHIDDeviceGetPrimaryUsage(dev)
-		if usage != 4 && usage != 5 {continue} 	// Joystick, Gamepad
-		if seen == index {return dev, devices}
+	for i in 0 ..< count {
+		c := ns_send(^objc.Object, controllers, "objectAtIndex:", objc.UInteger(i))
+		if c == nil {continue}
+		p := mac_gc_profile(c)
+		if p == nil {continue}
+		if seen == index {return c, p}
 		seen += 1
 	}
-	CFRelease(devices)
 	return nil, nil
 }
 
 @(private = "file")
-macos_read_gamepad :: proc(device: rawptr) -> Gamepad_State {
-	st: Gamepad_State
-	st.connected = true
-	elements := IOHIDDeviceCopyMatchingElements(device, nil, 0)
-	if elements == nil {return st}
-	defer CFRelease(elements)
-
-	seen_lt, seen_rt := false, false
-	digital_lt, digital_rt := false, false
-	n := int(CFArrayGetCount(elements))
-	for ei in 0 ..< n {
-		el := CFArrayGetValueAtIndex(elements, c.long(ei))
-		if el == nil || IOHIDElementGetType(el) != 1 {continue} 	// input elements only
-		value := IOHIDDeviceCopyValue(device, el)
-		if value == nil {continue}
-		defer CFRelease(value)
-		page := IOHIDElementGetUsagePage(el)
-		usage := IOHIDElementGetUsage(el)
-		lo := f32(IOHIDElementGetLogicalMin(el))
-		hi := f32(IOHIDElementGetLogicalMax(el))
-		range := hi - lo
-		norm := f32(0)
-		if range > 0 {norm = (f32(IOHIDValueGetFloatValue(value)) - lo) / range}
-		switch page {
-		case 1:
-			// Generic Desktop
-			switch usage {
-			case 0x30:
-				st.left_x = clamp(norm * 2 - 1, -1, 1) // X
-			case 0x31:
-				st.left_y = clamp(norm * 2 - 1, -1, 1) // Y
-			case 0x33:
-				st.right_x = clamp(norm * 2 - 1, -1, 1) // RX
-			case 0x34:
-				st.right_y = clamp(norm * 2 - 1, -1, 1) // RY
-			case 0x32:
-				st.left_trigger = clamp(norm, 0, 1); seen_lt = true // Z
-			case 0x35:
-				st.right_trigger = clamp(norm, 0, 1); seen_rt = true // Rz
-			case 0x36:
-				// Slider: first one is LT, second is RT
-				if !seen_lt {st.left_trigger = clamp(norm, 0, 1); seen_lt = true} else if !seen_rt {
-					st.right_trigger = clamp(norm, 0, 1); seen_rt = true
-				}
-			case 0x39:
-				// Hat switch: 0..7 directions, 8+ neutral
-				st.buttons -= {.DPad_Up, .DPad_Down, .DPad_Left, .DPad_Right}
-				switch IOHIDValueGetIntegerValue(value) {
-				case 0:
-					st.buttons += {.DPad_Up}
-				case 1:
-					st.buttons += {.DPad_Up, .DPad_Right}
-				case 2:
-					st.buttons += {.DPad_Right}
-				case 3:
-					st.buttons += {.DPad_Down, .DPad_Right}
-				case 4:
-					st.buttons += {.DPad_Down}
-				case 5:
-					st.buttons += {.DPad_Down, .DPad_Left}
-				case 6:
-					st.buttons += {.DPad_Left}
-				case 7:
-					st.buttons += {.DPad_Up, .DPad_Left}
-				}
-			}
-		case 9:
-			// Button page, usages 1..N in report order
-			down := IOHIDValueGetIntegerValue(value) != 0
-			switch usage {
-			case 1:
-				if down {st.buttons += {.A}}
-			case 2:
-				if down {st.buttons += {.B}}
-			case 3:
-				if down {st.buttons += {.X}}
-			case 4:
-				if down {st.buttons += {.Y}}
-			case 5:
-				if down {st.buttons += {.Left_Shoulder}}
-			case 6:
-				if down {st.buttons += {.Right_Shoulder}}
-			case 7:
-				if down {st.buttons += {.Back}}
-			case 8:
-				if down {st.buttons += {.Start}}
-			case 9:
-				if down {st.buttons += {.Left_Thumb}}
-			case 10:
-				if down {st.buttons += {.Right_Thumb}}
-			case 11:
-				if down {st.buttons += {.Guide}}
-			case 12:
-				digital_lt = down
-			case 13:
-				digital_rt = down
-			}
-		}
-	}
-	if !seen_lt && digital_lt {st.left_trigger = 1}
-	if !seen_rt && digital_rt {st.right_trigger = 1}
-	return st
-}
-
-platform_gamepad_count :: proc() -> int {
-	manager := macos_hid_manager()
-	if manager == nil {return 0}
-	devices := IOHIDManagerCopyDevices(manager)
-	if devices == nil {return 0}
-	defer CFRelease(devices)
+mac_gc_count :: proc() -> int {
+	controllers := mac_gc_controllers()
+	if controllers == nil {return 0}
+	count := int(ns_send(objc.UInteger, controllers, "count"))
 	n := 0
-	for i in 0 ..< int(CFArrayGetCount(devices)) {
-		dev := CFArrayGetValueAtIndex(devices, c.long(i))
-		if dev == nil {continue}
-		if IOHIDDeviceGetPrimaryUsagePage(dev) != 1 {continue}
-		usage := IOHIDDeviceGetPrimaryUsage(dev)
-		if usage == 4 || usage == 5 {n += 1}
+	for i in 0 ..< count {
+		c := ns_send(^objc.Object, controllers, "objectAtIndex:", objc.UInteger(i))
+		if c != nil && mac_gc_profile(c) != nil {n += 1}
 	}
 	return n
 }
 
+@(private = "file")
+mac_gc_pressed :: proc(profile: ^objc.Object, sel: cstring) -> bool {
+	el := mac_gc_child(profile, sel)
+	if el == nil || !mac_gc_responds(el, "isPressed") {return false}
+	return bool(ns_send(objc.BOOL, el, "isPressed"))
+}
+
+@(private = "file")
+mac_gc_axis_value :: proc(el: ^objc.Object) -> f32 {
+	if el == nil || !mac_gc_responds(el, "value") {return 0}
+	return f32(ns_send(f32, el, "value"))
+}
+
+@(private = "file")
+mac_gc_read :: proc(profile: ^objc.Object) -> Gamepad_State {
+	st: Gamepad_State
+	st.connected = true
+	set_btn :: proc(st: ^Gamepad_State, profile: ^objc.Object, sel: cstring, btn: Gamepad_Button) {
+		if mac_gc_pressed(profile, sel) {st.buttons += {btn}}
+	}
+	set_btn(&st, profile, "buttonA", .A)
+	set_btn(&st, profile, "buttonB", .B)
+	set_btn(&st, profile, "buttonX", .X)
+	set_btn(&st, profile, "buttonY", .Y)
+	set_btn(&st, profile, "leftShoulder", .Left_Shoulder)
+	set_btn(&st, profile, "rightShoulder", .Right_Shoulder)
+	set_btn(&st, profile, "leftThumbstickButton", .Left_Thumb)
+	set_btn(&st, profile, "rightThumbstickButton", .Right_Thumb)
+	set_btn(&st, profile, "buttonMenu", .Start)
+	set_btn(&st, profile, "buttonOptions", .Back)
+	st.left_trigger = clamp(mac_gc_axis_value(mac_gc_child(profile, "leftTrigger")), 0, 1)
+	st.right_trigger = clamp(mac_gc_axis_value(mac_gc_child(profile, "rightTrigger")), 0, 1)
+
+	read_stick :: proc(profile: ^objc.Object, sel: cstring) -> (x, y: f32) {
+		stick := mac_gc_child(profile, sel)
+		if stick == nil {return 0, 0}
+		x = clamp(mac_gc_axis_value(mac_gc_child(stick, "xAxis")), -1, 1)
+		y = clamp(-mac_gc_axis_value(mac_gc_child(stick, "yAxis")), -1, 1)
+		return
+	}
+	st.left_x, st.left_y = read_stick(profile, "leftThumbstick")
+	st.right_x, st.right_y = read_stick(profile, "rightThumbstick")
+
+	dpad := mac_gc_child(profile, "dpad")
+	if dpad != nil {
+		set_btn(&st, dpad, "up", .DPad_Up)
+		set_btn(&st, dpad, "down", .DPad_Down)
+		set_btn(&st, dpad, "left", .DPad_Left)
+		set_btn(&st, dpad, "right", .DPad_Right)
+	}
+	return st
+}
+
+@(private = "file")
+mac_gc_locality :: proc(haptics: ^objc.Object, want_const: rawptr, want_name: string) -> ^objc.Object {
+	localities := mac_gc_child(haptics, "supportedLocalities")
+	if localities == nil || !mac_gc_responds(localities, "objectEnumerator") {return nil}
+	enumerator := ns_send(^objc.Object, localities, "objectEnumerator")
+	for {
+		el := ns_send(^objc.Object, enumerator, "nextObject")
+		if el == nil {break}
+		if want_const != nil {
+			if rawptr(el) == want_const {return el}
+			if mac_gc_responds(el, "isEqual:") &&
+			   ns_send(objc.BOOL, el, "isEqual:", (^objc.Object)(want_const)) {
+				return el
+			}
+		}
+		name := string(ns_send(cstring, el, "UTF8String"))
+		equal_ci :: proc(a: string, b: string) -> bool {
+			if len(a) != len(b) {return false}
+			for i in 0 ..< len(a) {
+				ca, cb := a[i], b[i]
+				if ca >= 'A' && ca <= 'Z' {ca += 'a' - 'A'}
+				if cb >= 'A' && cb <= 'Z' {cb += 'a' - 'A'}
+				if ca != cb {return false}
+			}
+			return true
+		}
+		if equal_ci(name, want_name) {return el}
+	}
+	return nil
+}
+
+@(private = "file")
+mac_gc_supports :: proc(index: int) -> bool {
+	controller, _ := mac_gc_controller_at(index)
+	if controller == nil {return false}
+	haptics := mac_gc_child(controller, "haptics")
+	if haptics == nil {return false}
+	for pair in ([?]struct{ c: rawptr, n: string }{
+		{GCHapticsLocalityLeftHandle, "leftHandle"},
+		{GCHapticsLocalityRightHandle, "rightHandle"},
+		{GCHapticsLocalityHandles, "handles"},
+		{GCHapticsLocalityDefault, "default"},
+		{GCHapticsLocalityAll, "all"},
+	}) {
+		if mac_gc_locality(haptics, pair.c, pair.n) != nil {return true}
+	}
+	return false
+}
+
+@(private = "file")
+mac_gc_send_intensity :: proc(player: ^objc.Object, intensity: f32) -> bool {
+	cls := objc.objc_lookUpClass("CHHapticDynamicParameter")
+	arr_cls := objc.objc_lookUpClass("NSMutableArray")
+	if cls == nil || arr_cls == nil || !mac_gc_responds(player, "sendParameters:atTime:error:") {
+		return false
+	}
+	param := ns_send(^objc.Object, (^objc.Object)(rawptr(cls)), "alloc")
+	param = ns_send(
+		^objc.Object,
+		param,
+		"initWithParameterID:value:relativeTime:",
+		(^objc.Object)(CHHapticDynamicParameterIDHapticIntensityControl),
+		intensity,
+		f64(0),
+	)
+	if param == nil {return false}
+	arr := ns_send(^objc.Object, (^objc.Object)(rawptr(arr_cls)), "alloc")
+	arr = ns_send(^objc.Object, arr, "init")
+	if arr == nil {
+		mac_gc_release(param)
+		return false
+	}
+	ns_send(nil, arr, "addObject:", param)
+	mac_gc_release(param)
+	err: rawptr
+	ok := ns_send(objc.BOOL, player, "sendParameters:atTime:error:", arr, f64(0), &err)
+	mac_gc_release(arr)
+	return bool(ok)
+}
+
+@(private = "file")
+mac_gc_make_pattern :: proc(intensity: f32) -> ^objc.Object {
+	event_cls := objc.objc_lookUpClass("CHHapticEvent")
+	param_cls := objc.objc_lookUpClass("CHHapticEventParameter")
+	pattern_cls := objc.objc_lookUpClass("CHHapticPattern")
+	arr_cls := objc.objc_lookUpClass("NSMutableArray")
+	if event_cls == nil || param_cls == nil || pattern_cls == nil || arr_cls == nil {return nil}
+
+	make_param :: proc(cls: objc.Class, id_const: rawptr, value: f32) -> ^objc.Object {
+		param := ns_send(^objc.Object, (^objc.Object)(rawptr(cls)), "alloc")
+		param = ns_send(
+			^objc.Object,
+			param,
+			"initWithParameterID:value:",
+			(^objc.Object)(id_const),
+			value,
+		)
+		return param
+	}
+	make_array :: proc(cls: objc.Class) -> ^objc.Object {
+		arr := ns_send(^objc.Object, (^objc.Object)(rawptr(cls)), "alloc")
+		return ns_send(^objc.Object, arr, "init")
+	}
+
+	params := make_array(arr_cls)
+	intensity_param := make_param(param_cls, CHHapticEventParameterIDHapticIntensity, intensity)
+	sharpness_param := make_param(param_cls, CHHapticEventParameterIDHapticSharpness, f32(0.5))
+	if intensity_param != nil {ns_send(nil, params, "addObject:", intensity_param)}
+	if sharpness_param != nil {ns_send(nil, params, "addObject:", sharpness_param)}
+	mac_gc_release(intensity_param)
+	mac_gc_release(sharpness_param)
+	if params == nil {return nil}
+
+	event := ns_send(^objc.Object, (^objc.Object)(rawptr(event_cls)), "alloc")
+	event = ns_send(
+		^objc.Object,
+		event,
+		"initWithEventType:parameters:relativeTime:duration:",
+		(^objc.Object)(CHHapticEventTypeHapticContinuous),
+		params,
+		f64(0),
+		f64(86400),
+	)
+	mac_gc_release(params)
+	if event == nil {return nil}
+
+	events := make_array(arr_cls)
+	empty := make_array(arr_cls)
+	if events == nil || empty == nil {
+		mac_gc_release(event)
+		mac_gc_release(events)
+		mac_gc_release(empty)
+		return nil
+	}
+	ns_send(nil, events, "addObject:", event)
+	mac_gc_release(event)
+
+	err: rawptr
+	pattern := ns_send(^objc.Object, (^objc.Object)(rawptr(pattern_cls)), "alloc")
+	pattern = ns_send(^objc.Object, pattern, "initWithEvents:parameters:error:", events, empty, &err)
+	mac_gc_release(events)
+	mac_gc_release(empty)
+	return pattern
+}
+
+@(private = "file")
+mac_gc_apply_slot :: proc(
+	slot: ^Mac_Haptic_Player,
+	haptics: ^objc.Object,
+	locality: ^objc.Object,
+	intensity: f32,
+	stop: bool,
+) -> bool {
+	if stop {
+		if slot.player == nil {return true}
+		return mac_gc_send_intensity(slot.player, 0)
+	}
+	if slot.player != nil {
+		return mac_gc_send_intensity(slot.player, clamp(intensity, 0, 1))
+	}
+	if !mac_gc_responds(haptics, "createEngineWithLocality:") {return false}
+	engine := ns_send(^objc.Object, haptics, "createEngineWithLocality:", locality)
+	if engine == nil {return false}
+	engine = mac_gc_retain(engine)
+
+	err: rawptr
+	started := false
+	if mac_gc_responds(engine, "startAndReturnError:") {
+		started = bool(ns_send(objc.BOOL, engine, "startAndReturnError:", &err))
+	} else if mac_gc_responds(engine, "startWithCompletionHandler:") {
+		ns_send(nil, engine, "startWithCompletionHandler:", rawptr(nil))
+		started = true
+	}
+	if !started {
+		mac_gc_release(engine)
+		return false
+	}
+
+	pattern := mac_gc_make_pattern(clamp(intensity, 0, 1))
+	if pattern == nil {
+		mac_gc_release(engine)
+		return false
+	}
+	player: ^objc.Object
+	if mac_gc_responds(engine, "createPlayerWithPattern:error:") {
+		player = ns_send(^objc.Object, engine, "createPlayerWithPattern:error:", pattern, &err)
+	} else if mac_gc_responds(engine, "makePlayerWithPattern:error:") {
+		player = ns_send(^objc.Object, engine, "makePlayerWithPattern:error:", pattern, &err)
+	}
+	mac_gc_release(pattern)
+	if player == nil {
+		mac_gc_release(engine)
+		return false
+	}
+	player = mac_gc_retain(player)
+	player_started := false
+	if mac_gc_responds(player, "startAtTime:error:") {
+		player_started = bool(ns_send(objc.BOOL, player, "startAtTime:error:", f64(0), &err))
+	}
+	if !player_started {
+		mac_gc_release(player)
+		mac_gc_release(engine)
+		return false
+	}
+	slot.locality = mac_gc_retain(locality)
+	slot.engine = engine
+	slot.player = player
+	return true
+}
+
+@(private = "file")
+mac_gc_clear_cache :: proc(cache: ^Mac_Haptic_Cache) {
+	for i in 0 ..< len(cache.players) {
+		mac_gc_release(cache.players[i].player)
+		mac_gc_release(cache.players[i].engine)
+		mac_gc_release(cache.players[i].locality)
+		cache.players[i] = {}
+	}
+	cache.controller = nil
+}
+
+@(private = "file")
+mac_gc_apply_vibration :: proc(index: int, low, high: f32, stop: bool) -> bool {
+	controller, _ := mac_gc_controller_at(index)
+	if controller == nil || index < 0 || index >= len(mac_haptic_cache) {return false}
+	haptics := mac_gc_child(controller, "haptics")
+	if haptics == nil {return false}
+	cache := &mac_haptic_cache[index]
+	if cache.controller != controller {
+		mac_gc_clear_cache(cache)
+		cache.controller = controller
+	}
+	left_loc := mac_gc_locality(haptics, GCHapticsLocalityLeftHandle, "leftHandle")
+	right_loc := mac_gc_locality(haptics, GCHapticsLocalityRightHandle, "rightHandle")
+	if left_loc != nil && right_loc != nil {
+		ok_left := mac_gc_apply_slot(&cache.players[0], haptics, left_loc, low, stop)
+		ok_right := mac_gc_apply_slot(&cache.players[1], haptics, right_loc, high, stop)
+		return ok_left || ok_right
+	}
+	for pair in ([?]struct{ c: rawptr, n: string }{
+		{GCHapticsLocalityHandles, "handles"},
+		{GCHapticsLocalityDefault, "default"},
+		{GCHapticsLocalityAll, "all"},
+	}) {
+		loc := mac_gc_locality(haptics, pair.c, pair.n)
+		if loc != nil {
+			return mac_gc_apply_slot(&cache.players[2], haptics, loc, max(low, high), stop)
+		}
+	}
+	return false
+}
+
+platform_gamepad_count :: proc() -> int {
+	pool := autorelease_pool()
+	defer if pool != nil {ns_send(nil, pool, "drain")}
+	return mac_gc_count()
+}
+
 platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
-	device, owned := macos_gamepad_device_at(index)
-	if device == nil {return {}, false}
-	defer CFRelease(owned)
-	return macos_read_gamepad(device), true
+	pool := autorelease_pool()
+	defer if pool != nil {ns_send(nil, pool, "drain")}
+	_, profile := mac_gc_controller_at(index)
+	if profile == nil {return {}, false}
+	return mac_gc_read(profile), true
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	pool := autorelease_pool()
+	defer if pool != nil {ns_send(nil, pool, "drain")}
+	return mac_gc_supports(index)
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	_ = duration_ms // pattern runs until the core layer stops us
+	pool := autorelease_pool()
+	defer if pool != nil {ns_send(nil, pool, "drain")}
+	return mac_gc_apply_vibration(index, low, high, false)
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	pool := autorelease_pool()
+	defer if pool != nil {ns_send(nil, pool, "drain")}
+	if !mac_gc_supports(index) {return false}
+	return mac_gc_apply_vibration(index, 0, 0, true)
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	_ = duration_ms
+	_ = strength
+	return false
+}
+
+platform_stop_vibration :: proc() -> bool {
+	return false
 }
 
 @(private = "file")

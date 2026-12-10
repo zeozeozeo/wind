@@ -3428,7 +3428,7 @@ platform_egl_context_get_source_context :: proc(ctx: ^GL_Context) -> rawptr {
 }
 
 // ---------------------------------------------------------------------------
-// Gamepads (XInput, loaded dynamically — XInputGetState)
+// Gamepads (XInput)
 // ---------------------------------------------------------------------------
 
 @(private = "file")
@@ -3451,7 +3451,14 @@ XInput_State :: struct {
 }
 
 @(private = "file")
+XInput_Vibration :: struct {
+	left_motor_speed, right_motor_speed: u16,
+}
+
+@(private = "file")
 xinput_proc_state: proc "c" (index: u32, state: ^XInput_State) -> u32
+@(private = "file")
+xinput_proc_set_state: proc "c" (index: u32, vibration: ^XInput_Vibration) -> u32
 @(private = "file")
 xinput_tried: bool
 
@@ -3465,6 +3472,9 @@ xinput_load :: proc() -> bool {
 		ptr, found := dynlib.symbol_address(lib, "XInputGetState")
 		if found && ptr != nil {
 			xinput_proc_state = (proc "c" (index: u32, state: ^XInput_State) -> u32)(ptr)
+			if vptr, vfound := dynlib.symbol_address(lib, "XInputSetState"); vfound && vptr != nil {
+				xinput_proc_set_state = (proc "c" (index: u32, vibration: ^XInput_Vibration) -> u32)(vptr)
+			}
 			return true
 		}
 	}
@@ -3515,6 +3525,38 @@ platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	raw: XInput_State
 	if xinput_proc_state(u32(index), &raw) != 0 {return {}, false}
 	return xinput_convert(&raw.pad), true
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	if index < 0 || index >= 4 || !xinput_load() || xinput_proc_set_state == nil {return false}
+	state: XInput_State
+	return xinput_proc_state(u32(index), &state) == 0
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	_ = duration_ms // XInput has no duration
+	if index < 0 || index >= 4 || !xinput_load() || xinput_proc_set_state == nil {return false}
+	vib := XInput_Vibration{
+		left_motor_speed = u16(clamp(low, 0, 1) * 65535.0),
+		right_motor_speed = u16(clamp(high, 0, 1) * 65535.0),
+	}
+	return xinput_proc_set_state(u32(index), &vib) == 0
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	if index < 0 || index >= 4 || !xinput_load() || xinput_proc_set_state == nil {return false}
+	vib := XInput_Vibration{}
+	return xinput_proc_set_state(u32(index), &vib) == 0
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	_ = duration_ms
+	_ = strength
+	return false
+}
+
+platform_stop_vibration :: proc() -> bool {
+	return false
 }
 
 @(private = "file")

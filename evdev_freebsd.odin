@@ -57,6 +57,55 @@ BTN_MODE_LINUX :: 0x13c
 BTN_THUMBL_LINUX :: 0x13d
 @(private = "file")
 BTN_THUMBR_LINUX :: 0x13e
+@(private = "file")
+EV_FF_LINUX :: 0x15
+@(private = "file")
+FF_RUMBLE_LINUX :: 0x50
+
+@(private = "file")
+Linux_FF_Envelope :: struct {
+	attack_length, attack_level, fade_length, fade_level: u16,
+}
+
+@(private = "file")
+Linux_FF_Periodic :: struct {
+	waveform:    u16,
+	period:      i16,
+	magnitude:   i16,
+	offset:      i16,
+	phase:       u16,
+	envelope:    Linux_FF_Envelope,
+	custom_len:  u32,
+	custom_data: rawptr,
+}
+
+@(private = "file")
+Linux_FF_Condition :: struct {
+	right_saturation, left_saturation: u16,
+	right_coeff, left_coeff:           i16,
+	deadband:                          u16,
+	center:                            i16,
+}
+
+@(private = "file")
+Linux_FF_Effect :: struct {
+	typ:       u16,
+	id:        i16,
+	direction: u16,
+	trigger:   struct {
+		button, interval: u16,
+	},
+	replay:    struct {
+		length, delay: u16,
+	},
+	u:         struct #raw_union {
+		rumble:    struct {
+			strong, weak: u16,
+		},
+		periodic:  Linux_FF_Periodic,
+		condition: [2]Linux_FF_Condition,
+	},
+}
 
 @(private = "file")
 Linux_Input_Absinfo :: struct {
@@ -88,6 +137,8 @@ Linux_Gamepad_Device :: struct {
 	abs_max:       [64]i32,
 	has_abs:       [64]bool,
 	has_trig_axes: bool,
+	has_ff:        bool,
+	ff_id:         i16,
 }
 
 @(private = "file")
@@ -98,6 +149,11 @@ linux_gamepad_dir_time: time.Time
 @(private = "file")
 linux_ev_ioc :: proc(nr: u32, len: u32) -> u32 {
 	return (2 << 30) | (0x45 << 8) | nr | (len << 16)
+}
+
+@(private = "file")
+linux_ev_iow :: proc(nr: u32, len: u32) -> u32 {
+	return (1 << 30) | (0x45 << 8) | nr | (len << 16)
 }
 
 @(private = "file")
@@ -113,9 +169,12 @@ linux_gamepad_bit :: proc(bits: []u8, code: int) -> bool {
 
 @(private = "file")
 linux_gamepad_try_open :: proc(path: string) -> bool {
-	// os paths are not NUL-terminated; open() needs a cstring copy.
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NONBLOCK})
+	fd := posix.open(cpath, {.RDWR, .NONBLOCK})
+	writable := fd != -1
+	if fd == -1 {
+		fd = posix.open(cpath, {.NONBLOCK})
+	}
 	if fd == -1 {return false}
 
 	key_bits: [96]u8
@@ -182,6 +241,18 @@ linux_gamepad_try_open :: proc(path: string) -> bool {
 		dev.has_abs[axis] = true
 		if axis == ABS_Z_LINUX || axis == ABS_RZ_LINUX {dev.has_trig_axes = true}
 		set_axis(&dev, axis, info.value)
+	}
+	dev.ff_id = -1
+	if writable {
+		ff_bits: [16]u8
+		if linux_gamepad_ioctl(
+			   fd,
+			   linux_ev_ioc(0x20 + EV_FF_LINUX, u32(size_of(ff_bits))),
+			   &ff_bits[0],
+		   ) &&
+		   linux_gamepad_bit(ff_bits[:], FF_RUMBLE_LINUX) {
+			dev.has_ff = true
+		}
 	}
 	append(&linux_gamepads, dev)
 	return true
@@ -301,10 +372,46 @@ linux_gamepad_update :: proc(dev: ^Linux_Gamepad_Device) -> bool {
 }
 
 @(private = "file")
+linux_gamepad_ff_write :: proc(dev: ^Linux_Gamepad_Device, value: i32) -> bool {
+	if dev.ff_id < 0 {return true}
+	ev := Linux_Input_Event{
+		typ = EV_FF_LINUX,
+		code = u16(dev.ff_id),
+		value = value,
+	}
+	return int(posix.write(dev.fd, ([^]u8)(&ev), size_of(ev))) == int(size_of(ev))
+}
+
+@(private = "file")
+linux_gamepad_ff_erase :: proc(dev: ^Linux_Gamepad_Device) {
+	if dev.ff_id < 0 {return}
+	id := dev.ff_id
+	linux_gamepad_ioctl(dev.fd, linux_ev_iow(0x81, u32(size_of(id))), &id)
+	dev.ff_id = -1
+}
+
+@(private = "file")
+linux_gamepad_set_vibration :: proc(dev: ^Linux_Gamepad_Device, low, high: f32, duration_ms: u32) -> bool {
+	if !dev.has_ff {return false}
+	effect: Linux_FF_Effect
+	effect.typ = FF_RUMBLE_LINUX
+	effect.id = dev.ff_id
+	effect.u.rumble.strong = u16(clamp(low, 0, 1) * 65535.0)
+	effect.u.rumble.weak = u16(clamp(high, 0, 1) * 65535.0)
+	effect.replay.length = duration_ms > 32767 ? 0 : u16(duration_ms)
+	if !linux_gamepad_ioctl(dev.fd, linux_ev_iow(0x80, u32(size_of(effect))), &effect) {
+		return false
+	}
+	dev.ff_id = effect.id
+	return linux_gamepad_ff_write(dev, 1)
+}
+
+@(private = "file")
 linux_gamepad_refresh :: proc() {
 	linux_gamepad_scan()
 	for i := len(linux_gamepads) - 1; i >= 0; i -= 1 {
 		if !linux_gamepad_update(&linux_gamepads[i]) {
+			linux_gamepad_ff_erase(&linux_gamepads[i])
 			posix.close(linux_gamepads[i].fd)
 			delete(linux_gamepads[i].path)
 			ordered_remove(&linux_gamepads, i)
@@ -321,6 +428,36 @@ platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	linux_gamepad_refresh()
 	if index < 0 || index >= len(linux_gamepads) {return {}, false}
 	return linux_gamepads[index].state, true
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	linux_gamepad_refresh()
+	if index < 0 || index >= len(linux_gamepads) {return false}
+	return linux_gamepads[index].has_ff
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	linux_gamepad_refresh()
+	if index < 0 || index >= len(linux_gamepads) {return false}
+	return linux_gamepad_set_vibration(&linux_gamepads[index], low, high, duration_ms)
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	linux_gamepad_refresh()
+	if index < 0 || index >= len(linux_gamepads) {return false}
+	dev := &linux_gamepads[index]
+	if !dev.has_ff {return false}
+	return linux_gamepad_ff_write(dev, 0)
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	_ = duration_ms
+	_ = strength
+	return false
+}
+
+platform_stop_vibration :: proc() -> bool {
+	return false
 }
 
 freebsd_shutdown_pollers :: proc() {

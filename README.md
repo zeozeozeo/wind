@@ -1,6 +1,22 @@
 # wind
 
-Cross-platform windowing library for Odin.
+Cross-platform windowing library for Odin.  
+
+This library offers:
+
+- Window creation and management on every Odin target OS
+- Full input support:
+  - Keyboard, with unicode character input
+  - Mouse, with raw input mode, cursor shapes, capture
+  - Multitouch, with pressure support
+  - Pen / Stylus, with proximity events
+  - Gamepad (up to 16 at once), with rumble (vibration) support
+- Monitor management (enumeration, display mode, DPI, hotplug events)
+- Drag-and-drop (DND) for text, files, URLs, images
+- Clipboard
+- Graphics API creation
+- Mobile and web support
+- Two ways of handling events: polling and callback API
 
 ## Platform support
 
@@ -22,7 +38,6 @@ Graphics loaders:
 
 TODO:
 
-- [ ] Gamepad support on OpenBSD (FreeBSD works)
 - [ ] NetBSD support (Currently no Xlib bindings for it in Odin)
 
 ## Examples

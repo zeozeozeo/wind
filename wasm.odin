@@ -1929,6 +1929,8 @@ key_map_phys :: proc(key: Key) -> Key {return key}
 @(private = "file")
 wasm_gamepads: [16]Gamepad_State
 @(private = "file")
+wasm_gamepad_raw_index: [16]int
+@(private = "file")
 wasm_gamepad_count_cached: int
 @(private = "file")
 wasm_gamepads_primed: bool
@@ -1936,6 +1938,7 @@ wasm_gamepads_primed: bool
 @(private = "file")
 wasm_refresh_gamepads :: proc() {
 	wasm_gamepads_primed = true
+	wasm_gamepad_raw_index = {}
 	n := 0
 	button_map := [17]Gamepad_Button {
 		.A,
@@ -1976,6 +1979,7 @@ wasm_refresh_gamepads :: proc() {
 		if js_state.axis_count > 2 {st.right_x = f32(js_state.axes[2])}
 		if js_state.axis_count > 3 {st.right_y = f32(js_state.axes[3])}
 		wasm_gamepads[n] = st
+		wasm_gamepad_raw_index[n] = js_state.index
 		n += 1
 	}
 	wasm_gamepad_count_cached = n
@@ -1990,4 +1994,70 @@ platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	if !wasm_gamepads_primed {wasm_refresh_gamepads()}
 	if index < 0 || index >= wasm_gamepad_count_cached {return {}, false}
 	return wasm_gamepads[index], true
+}
+
+@(private = "file")
+wasm_gamepad_vibrate_js :: proc(index: int, action: string) -> bool {
+	if info == nil || info.root == nil {return false}
+	if !wasm_gamepads_primed {wasm_refresh_gamepads()}
+	if index < 0 || index >= wasm_gamepad_count_cached {return false}
+	canvas := info.root.src.canvas
+	script := fmt.tprintf(
+		"(function(){{var c=document.getElementById(%s);if(!c){{return;}}" +
+		"var gp=navigator.getGamepads()[%d];" +
+		"var a=gp&&gp.vibrationActuator;" +
+		"var ok=!!(a&&a.effects&&a.effects.indexOf('dual-rumble')>=0);" +
+		"c.__wind_vib_ok=ok?1:0;if(!ok){{return;}}%s}})();",
+		js_quote(canvas),
+		wasm_gamepad_raw_index[index],
+		action,
+	)
+	eval(script)
+	return wasm_js.get_element_key_f64(canvas, "__wind_vib_ok") != 0
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	return wasm_gamepad_vibrate_js(index, "")
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	action := fmt.tprintf(
+		"var p=a.playEffect('dual-rumble',{{startDelay:0,duration:%d,weakMagnitude:%f,strongMagnitude:%f}});" +
+		"if(p&&p.catch){{p.catch(function(){{}});}}",
+		duration_ms,
+		clamp(high, 0, 1),
+		clamp(low, 0, 1),
+	)
+	return wasm_gamepad_vibrate_js(index, action)
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	return wasm_gamepad_vibrate_js(
+		index,
+		"if(a.reset){var p=a.reset();if(p&&p.catch){p.catch(function(){});}}",
+	)
+}
+
+@(private = "file")
+wasm_device_vibrate_js :: proc(duration_ms: u32) -> bool {
+	if info == nil || info.root == nil {return false}
+	canvas := info.root.src.canvas
+	eval(
+		fmt.tprintf(
+			"(function(){{var c=document.getElementById(%s);if(!c){{return;}}" +
+			"c.__wind_vib_ok=(('vibrate' in navigator)&&navigator.vibrate(%d))?1:0;}})();",
+			js_quote(canvas),
+			duration_ms,
+		),
+	)
+	return wasm_js.get_element_key_f64(canvas, "__wind_vib_ok") != 0
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	_ = strength // navigator.vibrate has no strength parameter
+	return wasm_device_vibrate_js(duration_ms)
+}
+
+platform_stop_vibration :: proc() -> bool {
+	return wasm_device_vibrate_js(0)
 }

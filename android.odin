@@ -758,6 +758,26 @@ android_java_methods: Android_Java_Methods
 @(private = "file")
 android_java_methods_tried: bool
 
+@(private = "file")
+Android_Vibrator_Methods :: struct {
+	get_input_device:       JNI_Method,
+	get_vibrator_manager:   JNI_Method,
+	get_vibrator:           JNI_Method,
+	get_default_vibrator:   JNI_Method,
+	has_vibrator:           JNI_Method,
+	has_amplitude_control:  JNI_Method,
+	vibrate:              JNI_Method,
+	cancel:               JNI_Method,
+	create_oneshot:         JNI_Method,
+	create_oneshot_amp:     JNI_Method,
+	vibration_effect_class: JNI_Object,
+}
+
+@(private = "file")
+android_vibrator_methods: Android_Vibrator_Methods
+@(private = "file")
+android_vibrator_methods_tried: bool
+
 // ---------------------------------------------------------------------------
 // Public Android entry API
 // ---------------------------------------------------------------------------
@@ -811,6 +831,230 @@ platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	if index < 0 || index >= len(android_gamepads) {return {}, false}
 	if android_gamepad_devices[index] < 0 {return {}, false}
 	return android_gamepads[index], true
+}
+
+@(private = "file")
+android_resolve_vibrator_methods :: proc(env: ^JNI_Env) {
+	if android_vibrator_methods_tried {return}
+	android_vibrator_methods_tried = true
+	m := &android_vibrator_methods
+	lookup :: proc(env: ^JNI_Env, class_name, name, sig: cstring) -> JNI_Method {
+		cls := android_jni_find_class(env, class_name)
+		if cls == nil || android_jni_exception_check(env) {return nil}
+		method := android_jni_get_method(env, cls, name, sig)
+		android_jni_delete_local_ref(env, cls)
+		if android_jni_exception_check(env) {return nil}
+		return method
+	}
+	m.get_input_device = lookup(
+		env,
+		"android/hardware/input/InputManager",
+		"getInputDevice",
+		"(I)Landroid/view/InputDevice;",
+	)
+	m.get_vibrator_manager = lookup(
+		env,
+		"android/view/InputDevice",
+		"getVibratorManager",
+		"()Landroid/os/VibratorManager;",
+	)
+	m.get_vibrator = lookup(env, "android/view/InputDevice", "getVibrator", "()Landroid/os/Vibrator;")
+	m.get_default_vibrator = lookup(
+		env,
+		"android/os/VibratorManager",
+		"getDefaultVibrator",
+		"()Landroid/os/Vibrator;",
+	)
+	m.has_vibrator = lookup(env, "android/os/Vibrator", "hasVibrator", "()Z")
+	m.has_amplitude_control = lookup(env, "android/os/Vibrator", "hasAmplitudeControl", "()Z")
+	m.vibrate = lookup(env, "android/os/Vibrator", "vibrate", "(Landroid/os/VibrationEffect;)V")
+	m.cancel = lookup(env, "android/os/Vibrator", "cancel", "()V")
+
+	effect_cls := android_jni_find_class(env, "android/os/VibrationEffect")
+	if effect_cls != nil && !android_jni_exception_check(env) {
+		m.create_oneshot_amp = android_jni_get_static_method(
+			env,
+			effect_cls,
+			"createOneShot",
+			"(JI)Landroid/os/VibrationEffect;",
+		)
+		_ = android_jni_exception_check(env)
+		m.create_oneshot = android_jni_get_static_method(
+			env,
+			effect_cls,
+			"createOneShot",
+			"(J)Landroid/os/VibrationEffect;",
+		)
+		_ = android_jni_exception_check(env)
+		m.vibration_effect_class = android_jni_new_global_ref(env, effect_cls)
+		android_jni_delete_local_ref(env, effect_cls)
+	} else {
+		_ = android_jni_exception_check(env)
+	}
+}
+
+@(private = "file")
+android_system_service :: proc(env: ^JNI_Env, service_name: string) -> JNI_Object {
+	activity := android_activity.clazz
+	activity_cls := android_jni_get_object_class(env, activity)
+	if activity_cls == nil {return nil}
+	get_service := android_jni_get_method(
+		env,
+		activity_cls,
+		"getSystemService",
+		"(Ljava/lang/String;)Ljava/lang/Object;",
+	)
+	if get_service == nil || android_jni_exception_check(env) {return nil}
+	name := android_jni_new_string(env, service_name)
+	if name == nil {return nil}
+	service := android_jni_call_object_1(env, activity, get_service, name)
+	android_jni_delete_local_ref(env, name)
+	if service == nil || android_jni_exception_check(env) {return nil}
+	return service
+}
+
+// Vibrator for the gamepad in `index`, resolved through the Android
+// InputManager/InputDevice APIs (this vibrates the controller itself,
+// not the phone). Must be called inside a pushed local frame; the
+// returned reference belongs to that frame.
+@(private = "file")
+android_input_device_vibrator :: proc(env: ^JNI_Env, index: int) -> JNI_Object {
+	m := &android_vibrator_methods
+	if m.get_input_device == nil {return nil}
+	input_manager := android_system_service(env, "input")
+	if input_manager == nil {return nil}
+	device := android_jni_call_object_int(
+		env,
+		input_manager,
+		m.get_input_device,
+		android_gamepad_devices[index],
+	)
+	if device == nil || android_jni_exception_check(env) {return nil}
+	if android_activity.sdkVersion >= 31 &&
+	   m.get_vibrator_manager != nil &&
+	   m.get_default_vibrator != nil {
+		manager := android_jni_call_object_0(env, device, m.get_vibrator_manager)
+		if manager != nil && !android_jni_exception_check(env) {
+			vibrator := android_jni_call_object_0(env, manager, m.get_default_vibrator)
+			if vibrator != nil && !android_jni_exception_check(env) {return vibrator}
+		}
+	}
+	if m.get_vibrator == nil {return nil}
+	vibrator := android_jni_call_object_0(env, device, m.get_vibrator)
+	if vibrator == nil || android_jni_exception_check(env) {return nil}
+	return vibrator
+}
+
+@(private = "file")
+android_device_vibrator :: proc(env: ^JNI_Env) -> JNI_Object {
+	m := &android_vibrator_methods
+	if android_activity.sdkVersion >= 31 && m.get_default_vibrator != nil {
+		manager := android_system_service(env, "vibrator_manager")
+		if manager != nil {
+			vibrator := android_jni_call_object_0(env, manager, m.get_default_vibrator)
+			if vibrator != nil && !android_jni_exception_check(env) {return vibrator}
+		}
+	}
+	return android_system_service(env, "vibrator")
+}
+
+@(private = "file")
+android_vibrator_apply :: proc(
+	env: ^JNI_Env,
+	vibrator: JNI_Object,
+	low, high: f32,
+	duration_ms: u32,
+	stop, query_only: bool,
+) -> bool {
+	m := &android_vibrator_methods
+	if vibrator == nil {return false}
+	if m.has_vibrator == nil {return false}
+	if android_jni_call_boolean_0(env, vibrator, m.has_vibrator) == 0 ||
+	   android_jni_exception_check(env) {
+		return false
+	}
+	if query_only {return true}
+	if stop {
+		if m.cancel == nil {return false}
+		android_jni_call_void_0(env, vibrator, m.cancel)
+		return !android_jni_exception_check(env)
+	}
+	if m.vibrate == nil || m.vibration_effect_class == nil {return false}
+	effect: JNI_Object
+	amplitude := i32(-1)
+	if m.has_amplitude_control != nil &&
+	   android_jni_call_boolean_0(env, vibrator, m.has_amplitude_control) != 0 &&
+	   !android_jni_exception_check(env) {
+		amplitude = i32(max(low, high) * 255.0 + 0.5)
+		if amplitude < 1 {amplitude = 1}
+	}
+	if m.create_oneshot_amp != nil {
+		effect = android_jni_call_static_object_long_int(
+			env,
+			m.vibration_effect_class,
+			m.create_oneshot_amp,
+			i64(duration_ms),
+			amplitude,
+		)
+	} else if m.create_oneshot != nil {
+		effect = android_jni_call_static_object_long(
+			env,
+			m.vibration_effect_class,
+			m.create_oneshot,
+			i64(duration_ms),
+		)
+	}
+	if effect == nil || android_jni_exception_check(env) {return false}
+	android_jni_call_void_1(env, vibrator, m.vibrate, effect)
+	return !android_jni_exception_check(env)
+}
+
+@(private = "file")
+android_pad_vibrator :: proc(index: int, low, high: f32, duration_ms: u32, stop, query_only: bool) -> bool {
+	if index < 0 || index >= len(android_gamepads) {return false}
+	if android_gamepad_devices[index] < 0 {return false}
+	if android_activity == nil {return false}
+	env, attached := android_jni_env()
+	if env == nil {return false}
+	defer android_jni_detach(attached)
+	if android_jni_push_local_frame(env, 16) != 0 {return false}
+	defer android_jni_pop_local_frame(env)
+	android_resolve_vibrator_methods(env)
+	vibrator := android_input_device_vibrator(env, index)
+	return android_vibrator_apply(env, vibrator, low, high, duration_ms, stop, query_only)
+}
+
+@(private = "file")
+android_device_vibrate :: proc(duration_ms: u32, strength: f32, stop: bool) -> bool {
+	if android_activity == nil {return false}
+	env, attached := android_jni_env()
+	if env == nil {return false}
+	defer android_jni_detach(attached)
+	if android_jni_push_local_frame(env, 16) != 0 {return false}
+	defer android_jni_pop_local_frame(env)
+	android_resolve_vibrator_methods(env)
+	vibrator := android_device_vibrator(env)
+	return android_vibrator_apply(env, vibrator, strength, 0, duration_ms, stop, false)
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	return android_device_vibrate(duration_ms, strength, false)
+}
+
+platform_stop_vibration :: proc() -> bool {
+	return android_device_vibrate(0, 0, true)
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	return android_pad_vibrator(index, 0, 0, 0, false, true)
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	return android_pad_vibrator(index, low, high, duration_ms, false, false)
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	return android_pad_vibrator(index, 0, 0, 0, true, false)
 }
 
 android_copy_saved_state :: proc() -> ([]u8, bool) {
@@ -1161,6 +1405,8 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	android_cached_display_id = -1
 	android_java_methods = {}
 	android_java_methods_tried = false
+	android_vibrator_methods = {}
+	android_vibrator_methods_tried = false
 
 	if posix.pipe(&android_stop_pipe) == .OK {
 		android_stop_valid = true
@@ -1221,6 +1467,8 @@ platform_deinit :: proc() {
 	android_cached_display_id = -1
 	android_java_methods = {}
 	android_java_methods_tried = false
+	android_vibrator_methods = {}
+	android_vibrator_methods_tried = false
 	android_last_drag_type = .None
 	android_release_webgpu_window()
 
@@ -3371,6 +3619,15 @@ android_jni_get_static_method :: proc(
 }
 
 @(private = "file")
+android_jni_new_global_ref :: proc(env: ^JNI_Env, obj: JNI_Object) -> JNI_Object {
+	if obj == nil {return nil}
+	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object) -> JNI_Object)(
+		env.functions[JNI_NewGlobalRef],
+	)
+	return f(env, obj)
+}
+
+@(private = "file")
 android_jni_delete_local_ref :: proc(env: ^JNI_Env, obj: JNI_Object) {
 	if obj == nil {return}
 	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object))(env.functions[JNI_DeleteLocalRef])
@@ -3876,6 +4133,51 @@ android_jni_call_boolean_1 :: proc(
 		env.functions[JNI_CallBooleanMethod],
 	)
 	return f(env, obj, method, arg)
+}
+
+@(private = "file")
+android_jni_call_boolean_0 :: proc(
+	env: ^JNI_Env,
+	obj: JNI_Object,
+	method: JNI_Method,
+) -> u8 {
+	f := (proc "c" (env: ^JNI_Env, obj: JNI_Object, method: JNI_Method) -> u8)(
+		env.functions[JNI_CallBooleanMethod],
+	)
+	return f(env, obj, method)
+}
+
+@(private = "file")
+android_jni_call_static_object_long :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	method: JNI_Method,
+	arg: i64,
+) -> JNI_Object {
+	f := (proc "c" (env: ^JNI_Env, cls: JNI_Object, method: JNI_Method, arg: i64) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
+	return f(env, cls, method, arg)
+}
+
+@(private = "file")
+android_jni_call_static_object_long_int :: proc(
+	env: ^JNI_Env,
+	cls: JNI_Object,
+	method: JNI_Method,
+	arg: i64,
+	arg2: i32,
+) -> JNI_Object {
+	f := (proc "c" (
+			env: ^JNI_Env,
+			cls: JNI_Object,
+			method: JNI_Method,
+			arg: i64,
+			arg2: i32,
+		) -> JNI_Object)(
+		env.functions[JNI_CallStaticObjectMethod],
+	)
+	return f(env, cls, method, arg, arg2)
 }
 
 @(private = "file")

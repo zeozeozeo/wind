@@ -23,6 +23,8 @@ when ODIN_PLATFORM_SUBTARGET == .iPhone || ODIN_PLATFORM_SUBTARGET == .iPhoneSim
 foreign import libobjc "system:objc"
 foreign import libsystem "system:System"
 foreign import uikit "system:UIKit.framework"
+foreign import gamecontroller "system:GameController.framework"
+foreign import core_haptics "system:CoreHaptics.framework"
 foreign import coregraphics "system:CoreGraphics.framework"
 foreign import corefoundation "system:CoreFoundation.framework"
 foreign import opengles "system:OpenGLES.framework"
@@ -81,6 +83,23 @@ RTLD_NOW_IOS :: c.int(2)
 @(default_calling_convention = "c")
 foreign uikit {
 	UIApplicationMain :: proc(argc: c.int, argv: [^]cstring, principal_class_name: rawptr, delegate_class_name: rawptr) -> c.int ---
+}
+
+@(default_calling_convention = "c")
+foreign core_haptics {
+	CHHapticEventTypeHapticContinuous:                rawptr
+	CHHapticEventParameterIDHapticIntensity:          rawptr
+	CHHapticEventParameterIDHapticSharpness:          rawptr
+	CHHapticDynamicParameterIDHapticIntensityControl: rawptr
+}
+
+@(default_calling_convention = "c")
+foreign gamecontroller {
+	GCHapticsLocalityDefault:     rawptr
+	GCHapticsLocalityAll:         rawptr
+	GCHapticsLocalityHandles:     rawptr
+	GCHapticsLocalityLeftHandle:  rawptr
+	GCHapticsLocalityRightHandle: rawptr
 }
 
 @(default_calling_convention = "c")
@@ -195,6 +214,42 @@ ios_send_int :: proc(recv: rawptr, sel: cstring) -> int {
 ios_send_f64 :: proc(recv: rawptr, sel: cstring) -> f64 {
 	f := (proc "c" (recv: rawptr, sel: rawptr) -> f64)(ios_msg_send_ptr())
 	return f(recv, ios_selector(sel))
+}
+
+@(private = "file")
+ios_send4 :: proc(recv: rawptr, sel: cstring, a: $A, b: $B, c_: $C, d: $D) -> rawptr {
+	f := (proc "c" (recv: rawptr, sel: rawptr, a: A, b: B, c: C, d: D) -> rawptr)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel), a, b, c_, d)
+}
+
+@(private = "file")
+ios_send_bool1 :: proc(recv: rawptr, sel: cstring, a: $A) -> bool {
+	f := (proc "c" (recv: rawptr, sel: rawptr, a: A) -> bool)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel), a)
+}
+
+@(private = "file")
+ios_send_bool2 :: proc(recv: rawptr, sel: cstring, a: $A, b: $B) -> bool {
+	f := (proc "c" (recv: rawptr, sel: rawptr, a: A, b: B) -> bool)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel), a, b)
+}
+
+@(private = "file")
+ios_send_f32 :: proc(recv: rawptr, sel: cstring) -> f32 {
+	f := (proc "c" (recv: rawptr, sel: rawptr) -> f32)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel))
+}
+
+@(private = "file")
+ios_send_bool3 :: proc(recv: rawptr, sel: cstring, a: $A, b: $B, c_: $C) -> bool {
+	f := (proc "c" (recv: rawptr, sel: rawptr, a: A, b: B, c: C) -> bool)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel), a, b, c_)
+}
+
+@(private = "file")
+ios_responds :: proc(recv: rawptr, sel: cstring) -> bool {
+	if recv == nil {return false}
+	return ios_send_bool1(recv, "respondsToSelector:", ios_selector(sel))
 }
 
 @(private = "file")
@@ -2638,16 +2693,489 @@ platform_egl_context_get_surface :: proc(ctx: ^GL_Context) -> rawptr {
 }
 
 // ---------------------------------------------------------------------------
-// Gamepads (TODO)
+// Gamepads (GameController + CoreHaptics)
 // ---------------------------------------------------------------------------
 
+@(private = "file")
+Ios_Haptic_Player :: struct {
+	locality: rawptr,
+	engine:   rawptr,
+	player:   rawptr,
+}
+
+@(private = "file")
+Ios_Haptic_Cache :: struct {
+	controller: rawptr,
+	players:    [3]Ios_Haptic_Player, // 0=leftHandle, 1=rightHandle, 2=single handles
+}
+
+@(private = "file")
+ios_haptic_cache: [16]Ios_Haptic_Cache
+
+@(private = "file")
+ios_gc_child :: proc(obj: rawptr, sel: cstring) -> rawptr {
+	if obj == nil || !ios_responds(obj, sel) {return nil}
+	return ios_send(obj, sel)
+}
+
+@(private = "file")
+ios_gc_profile :: proc(controller: rawptr) -> rawptr {
+	if controller == nil {return nil}
+	if ios_responds(controller, "dualSenseGamepad") {
+		profile := ios_gc_child(controller, "dualSenseGamepad")
+		if profile != nil {return profile}
+	}
+	return ios_gc_child(controller, "extendedGamepad")
+}
+
+@(private = "file")
+ios_gc_controllers :: proc() -> rawptr {
+	cls := ios_class("GCController")
+	if cls == nil {return nil}
+	if !ios_responds(cls, "controllers") {return nil}
+	return ios_send(cls, "controllers")
+}
+
+@(private = "file")
+ios_gc_controller_at :: proc(index: int) -> (controller: rawptr, profile: rawptr) {
+	controllers := ios_gc_controllers()
+	if controllers == nil {return nil, nil}
+	count := int(ios_send_uint(controllers, "count"))
+	seen := 0
+	for i in 0 ..< count {
+		c := ios_send1(controllers, "objectAtIndex:", uint(i))
+		if c == nil {continue}
+		p := ios_gc_profile(c)
+		if p == nil {continue}
+		if seen == index {return c, p}
+		seen += 1
+	}
+	return nil, nil
+}
+
+@(private = "file")
+ios_gc_count :: proc() -> int {
+	controllers := ios_gc_controllers()
+	if controllers == nil {return 0}
+	count := int(ios_send_uint(controllers, "count"))
+	n := 0
+	for i in 0 ..< count {
+		c := ios_send1(controllers, "objectAtIndex:", uint(i))
+		if c != nil && ios_gc_profile(c) != nil {n += 1}
+	}
+	return n
+}
+
+@(private = "file")
+ios_gc_pressed :: proc(profile: rawptr, sel: cstring) -> bool {
+	el := ios_gc_child(profile, sel)
+	if el == nil || !ios_responds(el, "isPressed") {return false}
+	return ios_send_bool(el, "isPressed")
+}
+
+@(private = "file")
+ios_gc_element_value :: proc(el: rawptr) -> f32 {
+	if el == nil || !ios_responds(el, "value") {return 0}
+	return ios_send_f32(el, "value")
+}
+
+@(private = "file")
+ios_gc_read :: proc(profile: rawptr) -> Gamepad_State {
+	st: Gamepad_State
+	st.connected = true
+	set_btn :: proc(st: ^Gamepad_State, profile: rawptr, sel: cstring, btn: Gamepad_Button) {
+		if ios_gc_pressed(profile, sel) {st.buttons += {btn}}
+	}
+	set_btn(&st, profile, "buttonA", .A)
+	set_btn(&st, profile, "buttonB", .B)
+	set_btn(&st, profile, "buttonX", .X)
+	set_btn(&st, profile, "buttonY", .Y)
+	set_btn(&st, profile, "leftShoulder", .Left_Shoulder)
+	set_btn(&st, profile, "rightShoulder", .Right_Shoulder)
+	set_btn(&st, profile, "leftThumbstickButton", .Left_Thumb)
+	set_btn(&st, profile, "rightThumbstickButton", .Right_Thumb)
+	set_btn(&st, profile, "buttonMenu", .Start)
+	set_btn(&st, profile, "buttonOptions", .Back)
+	st.left_trigger = clamp(ios_gc_element_value(ios_gc_child(profile, "leftTrigger")), 0, 1)
+	st.right_trigger = clamp(ios_gc_element_value(ios_gc_child(profile, "rightTrigger")), 0, 1)
+
+	read_stick :: proc(profile: rawptr, sel: cstring) -> (x, y: f32) {
+		stick := ios_gc_child(profile, sel)
+		if stick == nil {return 0, 0}
+		x = clamp(ios_gc_element_value(ios_gc_child(stick, "xAxis")), -1, 1)
+		y = clamp(-ios_gc_element_value(ios_gc_child(stick, "yAxis")), -1, 1)
+		return
+	}
+	st.left_x, st.left_y = read_stick(profile, "leftThumbstick")
+	st.right_x, st.right_y = read_stick(profile, "rightThumbstick")
+
+	dpad := ios_gc_child(profile, "dpad")
+	if dpad != nil {
+		set_btn(&st, dpad, "up", .DPad_Up)
+		set_btn(&st, dpad, "down", .DPad_Down)
+		set_btn(&st, dpad, "left", .DPad_Left)
+		set_btn(&st, dpad, "right", .DPad_Right)
+	}
+	return st
+}
+
+@(private = "file")
+ios_gc_release :: proc(obj: rawptr) {
+	if obj != nil {ios_send(obj, "release")}
+}
+
+@(private = "file")
+ios_gc_retain :: proc(obj: rawptr) -> rawptr {
+	if obj == nil {return nil}
+	return ios_send(obj, "retain")
+}
+
+@(private = "file")
+ios_gc_locality :: proc(haptics: rawptr, want_const: rawptr, want: string) -> rawptr {
+	localities := ios_gc_child(haptics, "supportedLocalities")
+	if localities == nil || !ios_responds(localities, "objectEnumerator") {return nil}
+	enumerator := ios_send(localities, "objectEnumerator")
+	for {
+		el := ios_send(enumerator, "nextObject")
+		if el == nil {break}
+		if want_const != nil {
+			if el == want_const {return el}
+			if ios_responds(el, "isEqual:") && ios_send_bool1(el, "isEqual:", want_const) {
+				return el
+			}
+		}
+		name := string(ios_utf8(el))
+		equal_ci :: proc(a: string, b: string) -> bool {
+			if len(a) != len(b) {return false}
+			for j in 0 ..< len(a) {
+				ca, cb := a[j], b[j]
+				if ca >= 'A' && ca <= 'Z' {ca += 'a' - 'A'}
+				if cb >= 'A' && cb <= 'Z' {cb += 'a' - 'A'}
+				if ca != cb {return false}
+			}
+			return true
+		}
+		if equal_ci(name, want) {return el}
+	}
+	return nil
+}
+
+@(private = "file")
+ios_gc_supports :: proc(index: int) -> bool {
+	controller, _ := ios_gc_controller_at(index)
+	if controller == nil {return false}
+	haptics := ios_gc_child(controller, "haptics")
+	if haptics == nil {return false}
+	for pair in ([?]struct{ c: rawptr, n: string }{
+		{GCHapticsLocalityLeftHandle, "leftHandle"},
+		{GCHapticsLocalityRightHandle, "rightHandle"},
+		{GCHapticsLocalityHandles, "handles"},
+		{GCHapticsLocalityDefault, "default"},
+		{GCHapticsLocalityAll, "all"},
+	}) {
+		if ios_gc_locality(haptics, pair.c, pair.n) != nil {return true}
+	}
+	return false
+}
+
+@(private = "file")
+ios_gc_make_array :: proc() -> rawptr {
+	cls := ios_class("NSMutableArray")
+	if cls == nil {return nil}
+	arr := ios_send(cls, "alloc")
+	if arr == nil {return nil}
+	return ios_send(arr, "init")
+}
+
+@(private = "file")
+ios_gc_send_intensity :: proc(player: rawptr, intensity: f32) -> bool {
+	cls := ios_class("CHHapticDynamicParameter")
+	if cls == nil || !ios_responds(player, "sendParameters:atTime:error:") {return false}
+	param := ios_send(cls, "alloc")
+	param = ios_send3(param, "initWithParameterID:value:relativeTime:", CHHapticDynamicParameterIDHapticIntensityControl, intensity, f64(0))
+	if param == nil {return false}
+	arr := ios_gc_make_array()
+	if arr == nil {
+		ios_gc_release(param)
+		return false
+	}
+	ios_send1(arr, "addObject:", param)
+	ios_gc_release(param)
+	err: rawptr
+	ok := ios_send_bool3(player, "sendParameters:atTime:error:", arr, f64(0), &err)
+	ios_gc_release(arr)
+	return ok
+}
+
+@(private = "file")
+ios_gc_make_pattern :: proc(intensity: f32, duration_sec: f64 = 86400) -> rawptr {
+	event_cls := ios_class("CHHapticEvent")
+	param_cls := ios_class("CHHapticEventParameter")
+	pattern_cls := ios_class("CHHapticPattern")
+	if event_cls == nil || param_cls == nil || pattern_cls == nil {return nil}
+
+	make_param :: proc(cls: rawptr, id_const: rawptr, value: f32) -> rawptr {
+		param := ios_send(cls, "alloc")
+		param = ios_send2(param, "initWithParameterID:value:", id_const, value)
+		return param
+	}
+
+	params := ios_gc_make_array()
+	intensity_param := make_param(param_cls, CHHapticEventParameterIDHapticIntensity, intensity)
+	sharpness_param := make_param(param_cls, CHHapticEventParameterIDHapticSharpness, f32(0.5))
+	if intensity_param != nil {ios_send1(params, "addObject:", intensity_param)}
+	if sharpness_param != nil {ios_send1(params, "addObject:", sharpness_param)}
+	ios_gc_release(intensity_param)
+	ios_gc_release(sharpness_param)
+	if params == nil {return nil}
+
+	event := ios_send(event_cls, "alloc")
+	event = ios_send4(event, "initWithEventType:parameters:relativeTime:duration:", CHHapticEventTypeHapticContinuous, params, f64(0), duration_sec)
+	ios_gc_release(params)
+	if event == nil {return nil}
+
+	events := ios_gc_make_array()
+	empty := ios_gc_make_array()
+	if events == nil || empty == nil {
+		ios_gc_release(event)
+		ios_gc_release(events)
+		ios_gc_release(empty)
+		return nil
+	}
+	ios_send1(events, "addObject:", event)
+	ios_gc_release(event)
+
+	err: rawptr
+	pattern := ios_send(pattern_cls, "alloc")
+	pattern = ios_send3(pattern, "initWithEvents:parameters:error:", events, empty, &err)
+	ios_gc_release(events)
+	ios_gc_release(empty)
+	return pattern
+}
+
+@(private = "file")
+ios_gc_apply_slot :: proc(
+	slot: ^Ios_Haptic_Player,
+	haptics: rawptr,
+	locality: rawptr,
+	intensity: f32,
+	stop: bool,
+) -> bool {
+	if stop {
+		if slot.player == nil {return true}
+		return ios_gc_send_intensity(slot.player, 0)
+	}
+	if slot.player != nil {
+		return ios_gc_send_intensity(slot.player, clamp(intensity, 0, 1))
+	}
+	if !ios_responds(haptics, "createEngineWithLocality:") {return false}
+	engine := ios_send1(haptics, "createEngineWithLocality:", locality)
+	if engine == nil {return false}
+	engine = ios_gc_retain(engine)
+
+	err: rawptr
+	started := false
+	if ios_responds(engine, "startAndReturnError:") {
+		started = ios_send_bool1(engine, "startAndReturnError:", &err)
+	} else if ios_responds(engine, "startWithCompletionHandler:") {
+		ios_send1(engine, "startWithCompletionHandler:", rawptr(nil))
+		started = true
+	}
+	if !started {
+		ios_gc_release(engine)
+		return false
+	}
+
+	pattern := ios_gc_make_pattern(clamp(intensity, 0, 1))
+	if pattern == nil {
+		ios_gc_release(engine)
+		return false
+	}
+	player: rawptr
+	if ios_responds(engine, "createPlayerWithPattern:error:") {
+		player = ios_send2(engine, "createPlayerWithPattern:error:", pattern, &err)
+	} else if ios_responds(engine, "makePlayerWithPattern:error:") {
+		player = ios_send2(engine, "makePlayerWithPattern:error:", pattern, &err)
+	}
+	ios_gc_release(pattern)
+	if player == nil {
+		ios_gc_release(engine)
+		return false
+	}
+	player = ios_gc_retain(player)
+	player_started := false
+	if ios_responds(player, "startAtTime:error:") {
+		player_started = ios_send_bool2(player, "startAtTime:error:", f64(0), &err)
+	}
+	if !player_started {
+		ios_gc_release(player)
+		ios_gc_release(engine)
+		return false
+	}
+	slot.locality = ios_gc_retain(locality)
+	slot.engine = engine
+	slot.player = player
+	return true
+}
+
+@(private = "file")
+ios_gc_clear_cache :: proc(cache: ^Ios_Haptic_Cache) {
+	for i in 0 ..< len(cache.players) {
+		ios_gc_release(cache.players[i].player)
+		ios_gc_release(cache.players[i].engine)
+		ios_gc_release(cache.players[i].locality)
+		cache.players[i] = {}
+	}
+	cache.controller = nil
+}
+
+@(private = "file")
+ios_gc_apply_vibration :: proc(index: int, low, high: f32, stop: bool) -> bool {
+	if index < 0 || index >= len(ios_haptic_cache) {return false}
+	controller, _ := ios_gc_controller_at(index)
+	if controller == nil {return false}
+	haptics := ios_gc_child(controller, "haptics")
+	if haptics == nil {return false}
+	cache := &ios_haptic_cache[index]
+	if cache.controller != controller {
+		ios_gc_clear_cache(cache)
+		cache.controller = controller
+	}
+	left_loc := ios_gc_locality(haptics, GCHapticsLocalityLeftHandle, "leftHandle")
+	right_loc := ios_gc_locality(haptics, GCHapticsLocalityRightHandle, "rightHandle")
+	if left_loc != nil && right_loc != nil {
+		ok_left := ios_gc_apply_slot(&cache.players[0], haptics, left_loc, low, stop)
+		ok_right := ios_gc_apply_slot(&cache.players[1], haptics, right_loc, high, stop)
+		return ok_left || ok_right
+	}
+	for pair in ([?]struct{ c: rawptr, n: string }{
+		{GCHapticsLocalityHandles, "handles"},
+		{GCHapticsLocalityDefault, "default"},
+		{GCHapticsLocalityAll, "all"},
+	}) {
+		loc := ios_gc_locality(haptics, pair.c, pair.n)
+		if loc != nil {
+			return ios_gc_apply_slot(&cache.players[2], haptics, loc, max(low, high), stop)
+		}
+	}
+	return false
+}
+
 platform_gamepad_count :: proc() -> int {
-	return 0
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	return ios_gc_count()
 }
 
 platform_gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
-	_ = index
-	return {}, false
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	_, profile := ios_gc_controller_at(index)
+	if profile == nil {return {}, false}
+	return ios_gc_read(profile), true
+}
+
+platform_gamepad_supports_vibration :: proc(index: int) -> bool {
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	return ios_gc_supports(index)
+}
+
+platform_gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	_ = duration_ms // pattern runs until the core layer stops us
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	return ios_gc_apply_vibration(index, low, high, false)
+}
+
+platform_gamepad_stop_vibration :: proc(index: int) -> bool {
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	if !ios_gc_supports(index) {return false}
+	return ios_gc_apply_vibration(index, 0, 0, true)
+}
+
+@(private = "file")
+ios_device_engine: rawptr
+@(private = "file")
+ios_device_player: rawptr
+
+@(private = "file")
+ios_device_haptics :: proc(duration_ms: u32, strength: f32, stop: bool) -> bool {
+	if stop {
+		if ios_device_player == nil {return ios_device_engine != nil}
+		return ios_gc_send_intensity(ios_device_player, 0)
+	}
+	cls := ios_class("CHHapticEngine")
+	if cls == nil {return false}
+	caps := ios_send(cls, "capabilitiesForHardware")
+	if caps != nil && ios_responds(caps, "supportsHaptics") {
+		if !ios_send_bool(caps, "supportsHaptics") {return false}
+	}
+	err: rawptr
+	if ios_device_engine == nil {
+		engine := ios_send(cls, "alloc")
+		if engine == nil {return false}
+		if ios_responds(engine, "initAndReturnError:") {
+			engine = ios_send1(engine, "initAndReturnError:", &err)
+		} else if ios_responds(engine, "init") {
+			engine = ios_send(engine, "init")
+		}
+		if engine == nil {return false}
+		engine = ios_gc_retain(engine)
+		started := false
+		if ios_responds(engine, "startAndReturnError:") {
+			started = ios_send_bool1(engine, "startAndReturnError:", &err)
+		} else if ios_responds(engine, "startWithCompletionHandler:") {
+			ios_send1(engine, "startWithCompletionHandler:", rawptr(nil))
+			started = true
+		}
+		if !started {
+			ios_gc_release(engine)
+			return false
+		}
+		ios_device_engine = engine
+	}
+	pattern := ios_gc_make_pattern(clamp(strength, 0, 1), f64(duration_ms) / 1000.0)
+	if pattern == nil {return false}
+	if ios_device_player != nil {
+		if ios_responds(ios_device_player, "stopAtTime:error:") {
+			_ = ios_send_bool2(ios_device_player, "stopAtTime:error:", f64(0), &err)
+		}
+		ios_gc_release(ios_device_player)
+		ios_device_player = nil
+	}
+	player: rawptr
+	if ios_responds(ios_device_engine, "createPlayerWithPattern:error:") {
+		player = ios_send2(ios_device_engine, "createPlayerWithPattern:error:", pattern, &err)
+	} else if ios_responds(ios_device_engine, "makePlayerWithPattern:error:") {
+		player = ios_send2(ios_device_engine, "makePlayerWithPattern:error:", pattern, &err)
+	}
+	ios_gc_release(pattern)
+	if player == nil {return false}
+	player = ios_gc_retain(player)
+	player_started := false
+	if ios_responds(player, "startAtTime:error:") {
+		player_started = ios_send_bool2(player, "startAtTime:error:", f64(0), &err)
+	}
+	if !player_started {
+		ios_gc_release(player)
+		return false
+	}
+	ios_device_player = player
+	return true
+}
+
+platform_vibrate :: proc(duration_ms: u32, strength: f32) -> bool {
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	return ios_device_haptics(duration_ms, strength, false)
+}
+
+platform_stop_vibration :: proc() -> bool {
+	pool := ios_pool_push()
+	defer ios_pool_drain(pool)
+	return ios_device_haptics(0, 0, true)
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ package wind
 
 import "core:fmt"
 import "core:mem"
+import "core:time"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -279,6 +280,12 @@ Gamepad_State :: struct {
 	right_x, right_y:            f32,
 	left_trigger, right_trigger: f32,
 	connected:                   bool,
+}
+
+@(private)
+Gamepad_Vibration_State :: struct {
+	deadline: time.Tick,
+	active:   bool,
 }
 
 Modifier :: enum u8 {
@@ -952,6 +959,7 @@ Info :: struct {
 	mouse_buttons:          [MOUSE_FINAL]Key_State,
 	keyboard:               [KEY_FINAL]Key_State,
 	gamepad_prev:           [16]Gamepad_State,
+	gamepad_vibration:      [16]Gamepad_Vibration_State,
 	scroll_x, scroll_y:     f32,
 	vector_x, vector_y:     f32,
 	platform:               Platform_Info,
@@ -1009,6 +1017,8 @@ destroy :: proc() {
 			free_cursor(info.standard_cursors[u8(icon)])
 		}
 	}
+
+	stop_all_vibration()
 
 	destroy_monitors()
 	debug_report(.Info, .Platform, "global context deinitialized")
@@ -1201,6 +1211,91 @@ gamepad_state :: proc(index: int) -> (state: Gamepad_State, ok: bool) {
 	return platform_gamepad_state(index)
 }
 
+/// Whether gamepad `index` can vibrate (rumble motors present and
+/// reachable through this platform's OS API). False for disconnected
+/// pads and for platforms/controllers without rumble support.
+@(require_results)
+gamepad_supports_vibration :: proc(index: int) -> bool {
+	if info == nil || index < 0 || index >= 16 {return false}
+	return platform_gamepad_supports_vibration(index)
+}
+
+/// Vibrate gamepad `index` for `duration_ms` milliseconds.
+///
+/// `low` drives the strong (low-frequency, typically left-grip) motor and
+/// `high` the weak (high-frequency, typically right-grip) motor; both are
+/// clamped to 0..1. `duration_ms == 0`, or `low == high == 0`, stops any
+/// vibration on the pad instead (same as `gamepad_stop_vibration`). A new
+/// call replaces any vibration already playing, and the effect also stops
+/// automatically once the duration elapses during event polling.
+///
+/// Returns false if the pad is unavailable or does not support vibration.
+@(require_results)
+gamepad_set_vibration :: proc(index: int, low, high: f32, duration_ms: u32) -> bool {
+	if info == nil || index < 0 || index >= 16 {return false}
+	lo := clamp(low, 0, 1)
+	hi := clamp(high, 0, 1)
+	if lo != lo {lo = 0}
+	if hi != hi {hi = 0}
+	if duration_ms == 0 || (lo == 0 && hi == 0) {
+		return gamepad_stop_vibration(index)
+	}
+	if !platform_gamepad_set_vibration(index, lo, hi, duration_ms) {return false}
+	info.gamepad_vibration[index] = {
+		deadline = time.tick_add(time.tick_now(), time.Duration(duration_ms) * time.Millisecond),
+		active = true,
+	}
+	return true
+}
+
+/// Stop any vibration playing on gamepad `index`.
+/// Returns false if the pad is unavailable or does not support vibration.
+@(require_results)
+gamepad_stop_vibration :: proc(index: int) -> bool {
+	if info == nil || index < 0 || index >= 16 {return false}
+	info.gamepad_vibration[index].active = false
+	return platform_gamepad_stop_vibration(index)
+}
+
+/// Vibrate the host device itself (e.g. an Android phone's built-in
+/// vibrator, an iPhone's Taptic Engine, or `navigator.vibrate` on the
+/// web) - as opposed to a gamepad's rumble motors. `strength` is
+/// clamped to 0..1 and maps to the device's single amplitude channel
+/// where one exists. `duration_ms == 0` stops instead of starting.
+///
+/// Returns false on platforms with no host vibrator (most desktops)
+/// or when the platform rejects the request. Note Android apps need
+/// the `android.permission.VIBRATE` manifest permission (the bundled
+/// example manifests already declare it).
+@(require_results)
+vibrate :: proc(duration_ms: u32, strength: f32 = 1) -> bool {
+	if info == nil {return false}
+	if duration_ms == 0 {return stop_vibration()}
+	s := clamp(strength, 0, 1)
+	if s != s {s = 0}
+	if s == 0 {return stop_vibration()}
+	return platform_vibrate(duration_ms, s)
+}
+
+/// Stop any host-device vibration started by `vibrate`.
+/// Returns false on platforms with no host vibrator.
+@(require_results)
+stop_vibration :: proc() -> bool {
+	if info == nil {return false}
+	return platform_stop_vibration()
+}
+
+@(private)
+stop_all_vibration :: proc() {
+	if info == nil {return}
+	for index in 0 ..< 16 {
+		if info.gamepad_vibration[index].active {
+			info.gamepad_vibration[index].active = false
+			platform_gamepad_stop_vibration(index)
+		}
+	}
+}
+
 @(private)
 gamepad_button_callback :: proc(index: int, button: Gamepad_Button, pressed: bool) {
 	typ := Event_Type.Gamepad_Button_Pressed if pressed else .Gamepad_Button_Released
@@ -1239,6 +1334,10 @@ poll_gamepad_events :: proc() {
 	if info == nil {return}
 	count := clamp(platform_gamepad_count(), 0, 16)
 	for index in 0 ..< 16 {
+		if info.gamepad_vibration[index].active && time.tick_since(info.gamepad_vibration[index].deadline) >= 0 {
+			info.gamepad_vibration[index].active = false
+			platform_gamepad_stop_vibration(index)
+		}
 		cur: Gamepad_State
 		has := index < count
 		if has {
@@ -1250,6 +1349,7 @@ poll_gamepad_events :: proc() {
 		} else if prev.connected && (!has || !cur.connected) {
 			gamepad_connection_callback(index, false)
 			info.gamepad_prev[index] = {}
+			info.gamepad_vibration[index] = {}
 			continue
 		}
 		if has && cur.connected {
