@@ -6,6 +6,7 @@ package wind
 import "base:intrinsics"
 import "base:runtime"
 import "core:c"
+import "core:math"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -221,6 +222,12 @@ ios_send_location :: proc(recv: rawptr, view: rawptr) -> objc.Point {
 }
 
 @(private = "file")
+ios_send_f64_view :: proc(recv: rawptr, sel: cstring, view: rawptr) -> f64 {
+	f := (proc "c" (recv: rawptr, sel: rawptr, view: rawptr) -> f64)(ios_msg_send_ptr())
+	return f(recv, ios_selector(sel), view)
+}
+
+@(private = "file")
 ios_send_size :: proc(recv: rawptr, sel: cstring) -> objc.Size {
 	f := (proc "c" (recv: rawptr, sel: rawptr) -> objc.Size)(ios_msg_send_ptr())
 	return f(recv, ios_selector(sel))
@@ -380,6 +387,7 @@ GL_Context :: struct {
 
 Ios_Event_Kind :: enum u8 {
 	Touch,
+	Pen,
 	Mouse_Button,
 	Mouse_Motion,
 	Key,
@@ -402,9 +410,15 @@ Ios_Event :: struct {
 	x, y:     i32,
 	w, h:     i32,
 	pressure: f32,
+	tilt_x:   f32,
+	tilt_y:   f32,
+	rotation: f32,
 	button:   Mouse_Button,
 	pressed:  bool,
 	action:   Touch_Action,
+	pen_tool: Pen_Tool,
+	pen_down: bool,
+	pen_action: Pen_Action,
 	key:      Key,
 	mods:     Key_Modifiers,
 	repeat:   bool,
@@ -447,6 +461,16 @@ ios_gl_handle_g: rawptr
 ios_touch_ptrs: [16]rawptr
 @(private = "file")
 ios_touch_ids: [16]u32
+@(private = "file")
+ios_touch_pen: [16]bool
+@(private = "file")
+ios_touch_pen_x: [16]i32
+@(private = "file")
+ios_touch_pen_y: [16]i32
+@(private = "file")
+ios_touch_pen_tilt_x: [16]f32
+@(private = "file")
+ios_touch_pen_tilt_y: [16]f32
 @(private = "file")
 ios_touch_next_id: u32 = 1
 
@@ -725,13 +749,92 @@ ios_touch_id_for :: proc(touch: rawptr) -> u32 {
 }
 
 @(private = "file")
+ios_touch_clear_slot :: proc(i: int) {
+	ios_touch_ptrs[i] = nil
+	ios_touch_ids[i] = 0
+	ios_touch_pen[i] = false
+	ios_touch_pen_x[i] = 0
+	ios_touch_pen_y[i] = 0
+	ios_touch_pen_tilt_x[i] = 0
+	ios_touch_pen_tilt_y[i] = 0
+}
+
+@(private = "file")
 ios_touch_release :: proc(touch: rawptr) {
 	for ptr, i in ios_touch_ptrs {
 		if ptr == touch {
-			ios_touch_ptrs[i] = nil
-			ios_touch_ids[i] = 0
+			ios_touch_clear_slot(i)
 			return
 		}
+	}
+}
+
+@(private = "file")
+ios_touch_clear_all :: proc() {
+	ios_touch_ptrs = {}
+	ios_touch_ids = {}
+	ios_touch_pen = {}
+	ios_touch_pen_x = {}
+	ios_touch_pen_y = {}
+	ios_touch_pen_tilt_x = {}
+	ios_touch_pen_tilt_y = {}
+}
+
+@(private = "file")
+ios_pen_track :: proc(touch: rawptr, x, y: i32, tilt_x, tilt_y: f32) {
+	for ptr, i in ios_touch_ptrs {
+		if ptr == touch {
+			ios_touch_pen[i] = true
+			ios_touch_pen_x[i] = x
+			ios_touch_pen_y[i] = y
+			ios_touch_pen_tilt_x[i] = tilt_x
+			ios_touch_pen_tilt_y[i] = tilt_y
+			return
+		}
+	}
+}
+
+@(private = "file")
+Ios_Pen_Snapshot :: struct {
+	id:         u32,
+	x, y:       i32,
+	tilt_x:     f32,
+	tilt_y:     f32,
+}
+
+@(private = "file")
+ios_window_alive :: proc(win: ^Window) -> bool {
+	if win == nil {return false}
+	if info == nil {return false}
+	for w := info.root; w != nil; w = w.next {
+		if w == win {return true}
+	}
+	return false
+}
+
+@(private = "file")
+ios_pen_cancel_all :: proc(win: ^Window) {
+	if win == nil {return}
+	snap: [16]Ios_Pen_Snapshot
+	n := 0
+	for ptr, i in ios_touch_ptrs {
+		if ptr == nil || !ios_touch_pen[i] {continue}
+		snap[n] = {
+			id = ios_touch_ids[i],
+			x = ios_touch_pen_x[i],
+			y = ios_touch_pen_y[i],
+			tilt_x = ios_touch_pen_tilt_x[i],
+			tilt_y = ios_touch_pen_tilt_y[i],
+		}
+		n += 1
+		ios_touch_clear_slot(i)
+	}
+	for i in 0 ..< n {
+		pen_callback(
+			win, snap[i].id, snap[i].x, snap[i].y, 0, snap[i].tilt_x, snap[i].tilt_y, 0, .Pencil, false,
+			.Cancel,
+		)
+		if !ios_window_alive(win) {return}
 	}
 }
 
@@ -767,15 +870,54 @@ ios_handle_touches :: proc(self: rawptr, set: rawptr, action: Touch_Action) {
 			continue
 		}
 		id := ios_touch_id_for(touch)
-		pressure: f32 = 1
 		if ttype == 2 {
+			pen_action: Pen_Action
+			pen_down := false
+			switch action {
+			case .Down:
+				pen_action = .Down
+				pen_down = true
+			case .Move:
+				pen_action = .Move
+				pen_down = true
+			case .Up:
+				pen_action = .Up
+			case .Cancel:
+				pen_action = .Cancel
+			}
+			pressure: f32 = 1
 			max_force := ios_send_f64(touch, "maximumPossibleForce")
 			if max_force > 0 {
 				pressure = clamp(f32(ios_send_f64(touch, "force") / max_force), 0, 1)
 			}
+			if !pen_down {pressure = 0}
+			// Azimuth 0 along +x, clockwise toward +y (view y down)
+			azimuth := ios_send_f64_view(touch, "azimuthAngleInView:", self)
+			altitude := clamp(ios_send_f64(touch, "altitudeAngle"), 0, math.PI / 2)
+			tan_alt := math.tan(altitude)
+			tilt_x := f32(clamp(math.to_degrees(math.atan2(math.cos(azimuth), tan_alt)), -90, 90))
+			tilt_y := f32(clamp(math.to_degrees(math.atan2(math.sin(azimuth), tan_alt)), -90, 90))
+			if pen_down {ios_pen_track(touch, x, y, tilt_x, tilt_y)}
+			ios_enqueue(
+				Ios_Event {
+					kind = .Pen,
+					win = win,
+					id = id,
+					x = x,
+					y = y,
+					pressure = pressure,
+					tilt_x = tilt_x,
+					tilt_y = tilt_y,
+					pen_tool = .Pencil,
+					pen_down = pen_down,
+					pen_action = pen_action,
+				},
+			)
+			if !pen_down {ios_touch_release(touch)}
+			continue
 		}
 		ios_enqueue(
-			Ios_Event{kind = .Touch, win = win, id = id, x = x, y = y, pressure = pressure, action = action},
+			Ios_Event{kind = .Touch, win = win, id = id, x = x, y = y, pressure = 1, action = action},
 		)
 		if action == .Up || action == .Cancel {ios_touch_release(touch)}
 	}
@@ -987,8 +1129,7 @@ app_will_resign_active :: proc "c" (self: rawptr, cmd: rawptr, app: rawptr) {
 	_ = self
 	_ = cmd
 	_ = app
-	ios_touch_ptrs = {}
-	ios_touch_ids = {}
+	ios_touch_clear_all()
 	if ios_win != nil {
 		ios_enqueue(Ios_Event{kind = .Focus, win = ios_win, pressed = false})
 	}
@@ -1443,8 +1584,7 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	ios_win = nil
 	ios_lowmem_active_g = false
 	ios_status_hidden_g = false
-	ios_touch_ptrs = {}
-	ios_touch_ids = {}
+	ios_touch_clear_all()
 	ios_touch_next_id = 1
 
 	if .OpenGL in flags {
@@ -1486,6 +1626,7 @@ ios_drain_events :: proc() -> int {
 	defer delete(items)
 
 	for ev in items {
+		if ev.win != nil && !ios_window_alive(ev.win) {continue}
 		win := ev.win
 		if win == nil {win = ios_win}
 		switch ev.kind {
@@ -1494,6 +1635,14 @@ ios_drain_events :: proc() -> int {
 			ios_mouse_x_g, ios_mouse_y_g = ev.x, ev.y
 			ios_mouse_valid_g = true
 			touch_callback(win, ev.id, ev.x, ev.y, ev.pressure, ev.action)
+		case .Pen:
+			if win == nil {continue}
+			ios_mouse_x_g, ios_mouse_y_g = ev.x, ev.y
+			ios_mouse_valid_g = true
+			pen_callback(
+				win, ev.id, ev.x, ev.y, ev.pressure, ev.tilt_x, ev.tilt_y, ev.rotation, ev.pen_tool,
+				ev.pen_down, ev.pen_action,
+			)
 		case .Mouse_Motion:
 			if win == nil {continue}
 			ios_mouse_x_g, ios_mouse_y_g = ev.x, ev.y
@@ -1582,10 +1731,13 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 
 platform_window_close :: proc(win: ^Window) {
 	if win == nil {return}
-	if win.src.gl_context != nil {
-		platform_delete_context_opengl(win.src.gl_context)
-		win.src.gl_context = nil
+	gl_context := win.src.gl_context
+	win.src.gl_context = nil
+	ios_pen_cancel_all(win)
+	if gl_context != nil {
+		platform_delete_context_opengl(gl_context)
 	}
+	if !ios_window_alive(win) {return}
 	if ios_win == win {
 		ios_destroy_win_g = win
 		ios_perform_main("windDestroyWindow")

@@ -223,6 +223,25 @@ Touch_Action :: enum u8 {
 	Cancel,
 }
 
+Pen_Action :: enum u8 {
+	Down,
+	Move,
+	Up,
+	Cancel,
+	Proximity_In,
+	Proximity_Out,
+}
+
+Pen_Tool :: enum u8 {
+	Pen,
+	Eraser,
+	Brush,
+	Pencil,
+	Airbrush,
+	Mouse,
+	Finger,
+}
+
 Gamepad_Button :: enum u8 {
 	A,
 	B,
@@ -325,6 +344,12 @@ Event_Type :: enum u8 {
 	Gamepad_Connected,
 	Gamepad_Disconnected,
 	Low_Memory,
+	Pen_Down,
+	Pen_Move,
+	Pen_Up,
+	Pen_Cancel,
+	Pen_Proximity_In,
+	Pen_Proximity_Out,
 	Count,
 }
 Event_Flags :: bit_set[Event_Type;u64]
@@ -364,6 +389,12 @@ ALL_EVENT_FLAGS :: Event_Flags {
 	.Gamepad_Connected,
 	.Gamepad_Disconnected,
 	.Low_Memory,
+	.Pen_Down,
+	.Pen_Move,
+	.Pen_Up,
+	.Pen_Cancel,
+	.Pen_Proximity_In,
+	.Pen_Proximity_Out,
 }
 
 Fullscreen_Mode :: enum u8 {
@@ -627,6 +658,21 @@ Touch_Event :: struct {
 	action:       Touch_Action,
 }
 
+/// tilt_x/tilt_y are degrees (-90..90); positive = pen top leaning toward +x/+y.
+/// id is stable per pen tool (X11: per device name; identically-named pens alias).
+Pen_Event :: struct {
+	using header: Event_Header,
+	id:           u32,
+	x, y:         i32,
+	pressure:     f32,
+	tilt_x:       f32,
+	tilt_y:       f32,
+	rotation:     f32,
+	tool:         Pen_Tool,
+	down:         bool,
+	action:       Pen_Action,
+}
+
 Window_Update_Event :: struct {
 	using header: Event_Header,
 	type:         Event_Type,
@@ -706,6 +752,7 @@ Event :: union {
 	Mouse_Enter_Event,
 	Mouse_Leave_Event,
 	Touch_Event,
+	Pen_Event,
 	Window_Update_Event,
 	Window_Focus_Event,
 	Window_Close_Event,
@@ -749,6 +796,21 @@ event_type :: proc(event: Event) -> Event_Type {
 			return .Touch_Up
 		case .Cancel:
 			return .Touch_Cancel
+		}
+	case Pen_Event:
+		switch e.action {
+		case .Down:
+			return .Pen_Down
+		case .Move:
+			return .Pen_Move
+		case .Up:
+			return .Pen_Up
+		case .Cancel:
+			return .Pen_Cancel
+		case .Proximity_In:
+			return .Pen_Proximity_In
+		case .Proximity_Out:
+			return .Pen_Proximity_Out
 		}
 	case Window_Update_Event:
 		return e.type
@@ -800,6 +862,8 @@ event_window :: proc(event: Event) -> ^Window {
 	case Mouse_Leave_Event:
 		return e.window
 	case Touch_Event:
+		return e.window
+	case Pen_Event:
 		return e.window
 	case Window_Update_Event:
 		return e.window
@@ -1415,6 +1479,52 @@ touch_callback :: proc(win: ^Window, id: u32, x, y: i32, pressure: f32, action: 
 			x = x,
 			y = y,
 			pressure = pressure,
+			action = action,
+		},
+	)
+}
+
+pen_callback :: proc(
+	win: ^Window,
+	id: u32,
+	x, y: i32,
+	pressure: f32,
+	tilt_x: f32,
+	tilt_y: f32,
+	rotation: f32,
+	tool: Pen_Tool,
+	down: bool,
+	action: Pen_Action,
+) {
+	if win == nil {return}
+	typ: Event_Type
+	switch action {
+	case .Down:
+		typ = .Pen_Down
+	case .Move:
+		typ = .Pen_Move
+	case .Up:
+		typ = .Pen_Up
+	case .Cancel:
+		typ = .Pen_Cancel
+	case .Proximity_In:
+		typ = .Pen_Proximity_In
+	case .Proximity_Out:
+		typ = .Pen_Proximity_Out
+	}
+	if typ not_in win.internal.enabled_events {return}
+	event_queue_push_and_call(
+		Pen_Event {
+			header = {window = win},
+			id = id,
+			x = x,
+			y = y,
+			pressure = pressure,
+			tilt_x = tilt_x,
+			tilt_y = tilt_y,
+			rotation = rotation,
+			tool = tool,
+			down = down,
 			action = action,
 		},
 	)

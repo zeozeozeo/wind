@@ -36,6 +36,15 @@ Wl_Keyboard :: struct {}
 Wl_Output :: struct {}
 Wl_Callback :: struct {}
 Wl_Touch :: struct {}
+Zwp_Tablet_Manager_V2 :: struct {}
+Zwp_Tablet_Seat_V2 :: struct {}
+Zwp_Tablet_V2 :: struct {}
+Zwp_Tablet_Tool_V2 :: struct {}
+Zwp_Tablet_Pad_V2 :: struct {}
+Zwp_Tablet_Pad_Group_V2 :: struct {}
+Zwp_Tablet_Pad_Ring_V2 :: struct {}
+Zwp_Tablet_Pad_Strip_V2 :: struct {}
+Zwp_Tablet_Pad_Dial_V2 :: struct {}
 Wp_Fractional_Scale_Manager_V1 :: struct {}
 Wp_Fractional_Scale_V1 :: struct {}
 Wl_Data_Device_Manager :: struct {}
@@ -509,6 +518,15 @@ Zxdg_Output_Manager_V1_Interface: Wl_Interface
 Zxdg_Output_V1_Interface: Wl_Interface
 Wp_Fractional_Scale_Manager_V1_Interface: Wl_Interface
 Wp_Fractional_Scale_V1_Interface: Wl_Interface
+Zwp_Tablet_Manager_V2_Interface: Wl_Interface
+Zwp_Tablet_Seat_V2_Interface: Wl_Interface
+Zwp_Tablet_V2_Interface: Wl_Interface
+Zwp_Tablet_Tool_V2_Interface: Wl_Interface
+Zwp_Tablet_Pad_V2_Interface: Wl_Interface
+Zwp_Tablet_Pad_Group_V2_Interface: Wl_Interface
+Zwp_Tablet_Pad_Ring_V2_Interface: Wl_Interface
+Zwp_Tablet_Pad_Strip_V2_Interface: Wl_Interface
+Zwp_Tablet_Pad_Dial_V2_Interface: Wl_Interface
 
 pc_lock_pointer_types := [5]^Wl_Interface {
 	&Zwp_Locked_Pointer_V1_Interface,
@@ -610,6 +628,115 @@ frac_manager_requests := [2]Wl_Message {
 }
 frac_scale_requests := [1]Wl_Message{{"destroy", "", nil}}
 frac_scale_events := [1]Wl_Message{{"preferred_scale", "u", nil}}
+
+tablet_manager_get_types := [2]^Wl_Interface{&Zwp_Tablet_Seat_V2_Interface, &wl_seat_interface}
+tablet_manager_requests := [2]Wl_Message {
+	{"get_tablet_seat", "no", &tablet_manager_get_types[0]},
+	{"destroy", "", nil},
+}
+tablet_seat_tablet_types := [1]^Wl_Interface{&Zwp_Tablet_V2_Interface}
+tablet_seat_tool_types := [1]^Wl_Interface{&Zwp_Tablet_Tool_V2_Interface}
+tablet_seat_pad_types := [1]^Wl_Interface{&Zwp_Tablet_Pad_V2_Interface}
+tablet_seat_requests := [1]Wl_Message{{"destroy", "", nil}}
+tablet_seat_events := [3]Wl_Message {
+	{"tablet_added", "n", &tablet_seat_tablet_types[0]},
+	{"tool_added", "n", &tablet_seat_tool_types[0]},
+	{"pad_added", "n", &tablet_seat_pad_types[0]},
+}
+tablet_requests := [1]Wl_Message{{"destroy", "", nil}}
+tablet_events := [6]Wl_Message {
+	{"name", "s", nil},
+	{"id", "uu", nil},
+	{"path", "s", nil},
+	{"done", "", nil},
+	{"removed", "", nil},
+	{"bustype", "2u", nil},
+}
+tablet_tool_set_cursor_types := [5]^Wl_Interface{nil, &wl_surface_interface, nil, nil, nil}
+tablet_tool_proximity_types := [3]^Wl_Interface{nil, &Zwp_Tablet_V2_Interface, &wl_surface_interface}
+tablet_tool_requests := [2]Wl_Message {
+	{"set_cursor", "u?oii", &tablet_tool_set_cursor_types[0]},
+	{"destroy", "", nil},
+}
+tablet_tool_events := [19]Wl_Message {
+	{"type", "u", nil},
+	{"hardware_serial", "uu", nil},
+	{"hardware_id_wacom", "uu", nil},
+	{"capability", "u", nil},
+	{"done", "", nil},
+	{"removed", "", nil},
+	{"proximity_in", "uoo", &tablet_tool_proximity_types[0]},
+	{"proximity_out", "", nil},
+	{"down", "u", nil},
+	{"up", "", nil},
+	{"motion", "ff", nil},
+	{"pressure", "u", nil},
+	{"distance", "u", nil},
+	{"tilt", "ff", nil},
+	{"rotation", "f", nil},
+	{"slider", "i", nil},
+	{"wheel", "fi", nil},
+	{"button", "uuu", nil},
+	{"frame", "u", nil},
+}
+tablet_pad_group_types := [1]^Wl_Interface{&Zwp_Tablet_Pad_Group_V2_Interface}
+tablet_pad_enter_types := [3]^Wl_Interface{nil, &Zwp_Tablet_V2_Interface, &wl_surface_interface}
+tablet_pad_leave_types := [2]^Wl_Interface{nil, &wl_surface_interface}
+tablet_pad_requests := [2]Wl_Message {
+	{"set_feedback", "usu", nil},
+	{"destroy", "", nil},
+}
+tablet_pad_events := [8]Wl_Message {
+	{"group", "n", &tablet_pad_group_types[0]},
+	{"path", "s", nil},
+	{"buttons", "u", nil},
+	{"done", "", nil},
+	{"button", "uuu", nil},
+	{"enter", "uoo", &tablet_pad_enter_types[0]},
+	{"leave", "uo", &tablet_pad_leave_types[0]},
+	{"removed", "", nil},
+}
+tablet_pad_group_ring_types := [1]^Wl_Interface{&Zwp_Tablet_Pad_Ring_V2_Interface}
+tablet_pad_group_strip_types := [1]^Wl_Interface{&Zwp_Tablet_Pad_Strip_V2_Interface}
+tablet_pad_group_dial_types := [1]^Wl_Interface{&Zwp_Tablet_Pad_Dial_V2_Interface}
+tablet_pad_group_requests := [1]Wl_Message{{"destroy", "", nil}}
+tablet_pad_group_events := [7]Wl_Message {
+	{"buttons", "a", nil},
+	{"ring", "n", &tablet_pad_group_ring_types[0]},
+	{"strip", "n", &tablet_pad_group_strip_types[0]},
+	{"modes", "u", nil},
+	{"done", "", nil},
+	{"mode_switch", "uuu", nil},
+	{"dial", "2n", &tablet_pad_group_dial_types[0]},
+}
+tablet_pad_ring_requests := [2]Wl_Message {
+	{"set_feedback", "su", nil},
+	{"destroy", "", nil},
+}
+tablet_pad_ring_events := [4]Wl_Message {
+	{"source", "u", nil},
+	{"angle", "f", nil},
+	{"stop", "", nil},
+	{"frame", "u", nil},
+}
+tablet_pad_strip_requests := [2]Wl_Message {
+	{"set_feedback", "su", nil},
+	{"destroy", "", nil},
+}
+tablet_pad_strip_events := [4]Wl_Message {
+	{"source", "u", nil},
+	{"position", "u", nil},
+	{"stop", "", nil},
+	{"frame", "u", nil},
+}
+tablet_pad_dial_requests := [2]Wl_Message {
+	{"set_feedback", "su", nil},
+	{"destroy", "", nil},
+}
+tablet_pad_dial_events := [2]Wl_Message {
+	{"delta", "i", nil},
+	{"frame", "u", nil},
+}
 
 xdg_wm_base_get_xdg_surface_types := [2]^Wl_Interface {
 	&Xdg_Surface_Interface,
@@ -820,6 +947,82 @@ init_xdg_interfaces :: proc() {
 		methods      = &xdg_output_requests[0],
 		event_count  = 5,
 		events       = &xdg_output_events[0],
+	}
+}
+
+@(private = "file")
+init_tablet_interfaces :: proc() {
+	Zwp_Tablet_Manager_V2_Interface = {
+		name         = "zwp_tablet_manager_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_manager_requests[0],
+		event_count  = 0,
+		events       = nil,
+	}
+	Zwp_Tablet_Seat_V2_Interface = {
+		name         = "zwp_tablet_seat_v2",
+		version      = 2,
+		method_count = 1,
+		methods      = &tablet_seat_requests[0],
+		event_count  = 3,
+		events       = &tablet_seat_events[0],
+	}
+	Zwp_Tablet_V2_Interface = {
+		name         = "zwp_tablet_v2",
+		version      = 2,
+		method_count = 1,
+		methods      = &tablet_requests[0],
+		event_count  = 6,
+		events       = &tablet_events[0],
+	}
+	Zwp_Tablet_Tool_V2_Interface = {
+		name         = "zwp_tablet_tool_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_tool_requests[0],
+		event_count  = 19,
+		events       = &tablet_tool_events[0],
+	}
+	Zwp_Tablet_Pad_V2_Interface = {
+		name         = "zwp_tablet_pad_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_pad_requests[0],
+		event_count  = 8,
+		events       = &tablet_pad_events[0],
+	}
+	Zwp_Tablet_Pad_Group_V2_Interface = {
+		name         = "zwp_tablet_pad_group_v2",
+		version      = 2,
+		method_count = 1,
+		methods      = &tablet_pad_group_requests[0],
+		event_count  = 7,
+		events       = &tablet_pad_group_events[0],
+	}
+	Zwp_Tablet_Pad_Ring_V2_Interface = {
+		name         = "zwp_tablet_pad_ring_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_pad_ring_requests[0],
+		event_count  = 4,
+		events       = &tablet_pad_ring_events[0],
+	}
+	Zwp_Tablet_Pad_Strip_V2_Interface = {
+		name         = "zwp_tablet_pad_strip_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_pad_strip_requests[0],
+		event_count  = 4,
+		events       = &tablet_pad_strip_events[0],
+	}
+	Zwp_Tablet_Pad_Dial_V2_Interface = {
+		name         = "zwp_tablet_pad_dial_v2",
+		version      = 2,
+		method_count = 2,
+		methods      = &tablet_pad_dial_requests[0],
+		event_count  = 2,
+		events       = &tablet_pad_dial_events[0],
 	}
 }
 
@@ -1810,6 +2013,123 @@ wp_fractional_scale_destroy :: proc(obj: ^Wp_Fractional_Scale_V1) {
 	)
 }
 
+@(private = "file")
+zwp_tablet_manager_get_tablet_seat :: proc(
+	manager: ^Zwp_Tablet_Manager_V2,
+	seat: ^Wl_Seat,
+) -> ^Zwp_Tablet_Seat_V2 {
+	return (^Zwp_Tablet_Seat_V2)(
+		wl_proxy_marshal_flags(
+			as_proxy(manager),
+			0,
+			&Zwp_Tablet_Seat_V2_Interface,
+			wl_proxy_get_version(as_proxy(manager)),
+			0,
+			rawptr(nil),
+			seat,
+		),
+	)
+}
+
+@(private = "file")
+zwp_tablet_manager_destroy :: proc(manager: ^Zwp_Tablet_Manager_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(manager),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(manager)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_seat_destroy :: proc(seat: ^Zwp_Tablet_Seat_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(seat),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(seat)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_destroy :: proc(tablet: ^Zwp_Tablet_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(tablet),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(tablet)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_tool_destroy :: proc(tool: ^Zwp_Tablet_Tool_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(tool),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(tool)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_pad_destroy :: proc(pad: ^Zwp_Tablet_Pad_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(pad),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(pad)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_pad_group_destroy :: proc(group: ^Zwp_Tablet_Pad_Group_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(group),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(group)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_pad_ring_destroy :: proc(ring: ^Zwp_Tablet_Pad_Ring_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(ring),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(ring)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_pad_strip_destroy :: proc(strip: ^Zwp_Tablet_Pad_Strip_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(strip),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(strip)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_tablet_pad_dial_destroy :: proc(dial: ^Zwp_Tablet_Pad_Dial_V2) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(dial),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(dial)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
 // ---------------------------------------------------------------------------
 // Cursor helpers
 // ---------------------------------------------------------------------------
@@ -1885,6 +2205,49 @@ Touch_Track :: struct {
 	y:   i32,
 }
 
+Pen_Track :: struct {
+	obj:             ^Zwp_Tablet_Tool_V2,
+	id:              u32,
+	tool:            Pen_Tool,
+	tablet:          ^Zwp_Tablet_V2,
+	pending_tablet:  ^Zwp_Tablet_V2,
+	win:             ^Window,
+	pending_win:     ^Window,
+	x:               i32,
+	y:               i32,
+	pressure:        f32,
+	tilt_x:          f32,
+	tilt_y:          f32,
+	rotation:        f32,
+	down:            bool,
+	pending_down:    bool,
+	has_pending_down: bool,
+	in_proximity:    bool,
+	pending_in:      bool,
+	has_pending_in:  bool,
+	dirty:           bool,
+	old_x:           i32,
+	old_y:           i32,
+	old_tilt_x:      f32,
+	old_tilt_y:      f32,
+	old_rotation:    f32,
+	has_old:         bool,
+	suppressed:      bool,
+	flushing:        bool,
+}
+
+Tablet_Pad_Group_Track :: struct {
+	group:  ^Zwp_Tablet_Pad_Group_V2,
+	rings:  [dynamic]^Zwp_Tablet_Pad_Ring_V2,
+	strips: [dynamic]^Zwp_Tablet_Pad_Strip_V2,
+	dials:  [dynamic]^Zwp_Tablet_Pad_Dial_V2,
+}
+
+Tablet_Pad_Track :: struct {
+	pad:    ^Zwp_Tablet_Pad_V2,
+	groups: [dynamic]Tablet_Pad_Group_Track,
+}
+
 Wl_Window_Pair :: struct {
 	surface: ^Wl_Surface,
 	win:     ^Window,
@@ -1910,6 +2273,7 @@ Global_Kind :: enum u8 {
 	Icon_Manager,
 	Xdg_Output_Manager,
 	Fractional_Scale_Manager,
+	Tablet_Manager,
 }
 
 Wl_Global_Entry :: struct {
@@ -1970,6 +2334,12 @@ Wayland_Info :: struct {
 	wl_pointer_warp:             ^Wp_Pointer_Warp_V1,
 	wl_touch:                    ^Wl_Touch,
 	wl_touches:                  [dynamic]Touch_Track,
+	wl_tablet_manager:           ^Zwp_Tablet_Manager_V2,
+	wl_tablet_seat:              ^Zwp_Tablet_Seat_V2,
+	wl_tablets:                  [dynamic]^Zwp_Tablet_V2,
+	wl_pens:                     [dynamic]Pen_Track,
+	wl_pen_next_id:              u32,
+	wl_pads:                     [dynamic]Tablet_Pad_Track,
 	wl_pointer_version:          u32,
 	wl_axis_cont:                [2]f32,
 	wl_axis_disc:                [2]i32,
@@ -2136,6 +2506,107 @@ Wl_Touch_Listener :: struct {
 	cancel:      proc "c" (data: rawptr, touch: ^Wl_Touch),
 	shape:       proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, major: i32, minor: i32),
 	orientation: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, orientation: i32),
+}
+
+Zwp_Tablet_Seat_Listener :: struct {
+	tablet_added: proc "c" (data: rawptr, seat: ^Zwp_Tablet_Seat_V2, tablet: ^Zwp_Tablet_V2),
+	tool_added:   proc "c" (data: rawptr, seat: ^Zwp_Tablet_Seat_V2, tool: ^Zwp_Tablet_Tool_V2),
+	pad_added:    proc "c" (data: rawptr, seat: ^Zwp_Tablet_Seat_V2, pad: ^Zwp_Tablet_Pad_V2),
+}
+
+Zwp_Tablet_Listener :: struct {
+	name:    proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, name: cstring),
+	id:      proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, vid: u32, pid: u32),
+	path:    proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, path: cstring),
+	done:    proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2),
+	removed: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2),
+	bustype: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, bustype: u32),
+}
+
+Zwp_Tablet_Tool_Listener :: struct {
+	type:              proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, tool_type: u32),
+	hardware_serial:   proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, hi: u32, lo: u32),
+	hardware_id_wacom: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, hi: u32, lo: u32),
+	capability:        proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, capability: u32),
+	done:              proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2),
+	removed:           proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2),
+	proximity_in:      proc "c" (
+		data: rawptr,
+		tool: ^Zwp_Tablet_Tool_V2,
+		serial: u32,
+		tablet: ^Zwp_Tablet_V2,
+		surface: ^Wl_Surface,
+	),
+	proximity_out:     proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2),
+	down:              proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, serial: u32),
+	up:                proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2),
+	motion:            proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, x: i32, y: i32),
+	pressure:          proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, pressure: u32),
+	distance:          proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, distance: u32),
+	tilt:              proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, tilt_x: i32, tilt_y: i32),
+	rotation:          proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, degrees: i32),
+	slider:            proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, position: i32),
+	wheel:             proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, degrees: i32, clicks: i32),
+	button:            proc "c" (
+		data: rawptr,
+		tool: ^Zwp_Tablet_Tool_V2,
+		serial: u32,
+		button: u32,
+		state: u32,
+	),
+	frame:             proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, time: u32),
+}
+
+Zwp_Tablet_Pad_Listener :: struct {
+	group:   proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, group: ^Zwp_Tablet_Pad_Group_V2),
+	path:    proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, path: cstring),
+	buttons: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, buttons: u32),
+	done:    proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2),
+	button:  proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, time: u32, button: u32, state: u32),
+	enter:   proc "c" (
+		data: rawptr,
+		pad: ^Zwp_Tablet_Pad_V2,
+		serial: u32,
+		tablet: ^Zwp_Tablet_V2,
+		surface: ^Wl_Surface,
+	),
+	leave:   proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, serial: u32, surface: ^Wl_Surface),
+	removed: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2),
+}
+
+Zwp_Tablet_Pad_Group_Listener :: struct {
+	buttons:     proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, buttons: ^Wl_Array),
+	ring:        proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, ring: ^Zwp_Tablet_Pad_Ring_V2),
+	strip:       proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, strip: ^Zwp_Tablet_Pad_Strip_V2),
+	modes:       proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, modes: u32),
+	done:        proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2),
+	mode_switch: proc "c" (
+		data: rawptr,
+		group: ^Zwp_Tablet_Pad_Group_V2,
+		time: u32,
+		serial: u32,
+		mode: u32,
+	),
+	dial:        proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, dial: ^Zwp_Tablet_Pad_Dial_V2),
+}
+
+Zwp_Tablet_Pad_Ring_Listener :: struct {
+	source: proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, source: u32),
+	angle:  proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, degrees: i32),
+	stop:   proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2),
+	frame:  proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, time: u32),
+}
+
+Zwp_Tablet_Pad_Strip_Listener :: struct {
+	source:   proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2, source: u32),
+	position: proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2, position: u32),
+	stop:     proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2),
+	frame:    proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2, time: u32),
+}
+
+Zwp_Tablet_Pad_Dial_Listener :: struct {
+	delta: proc "c" (data: rawptr, dial: ^Zwp_Tablet_Pad_Dial_V2, value120: i32),
+	frame: proc "c" (data: rawptr, dial: ^Zwp_Tablet_Pad_Dial_V2, time: u32),
 }
 
 Wl_Surface_Listener :: struct {
@@ -2329,6 +2800,15 @@ WL_SEAT_CAPABILITY_POINTER :: u32(1)
 WL_SEAT_CAPABILITY_KEYBOARD :: u32(2)
 WL_SEAT_CAPABILITY_TOUCH :: u32(4)
 
+ZWP_TABLET_TOOL_V2_TYPE_PEN :: u32(0x140)
+ZWP_TABLET_TOOL_V2_TYPE_ERASER :: u32(0x141)
+ZWP_TABLET_TOOL_V2_TYPE_BRUSH :: u32(0x142)
+ZWP_TABLET_TOOL_V2_TYPE_PENCIL :: u32(0x143)
+ZWP_TABLET_TOOL_V2_TYPE_AIRBRUSH :: u32(0x144)
+ZWP_TABLET_TOOL_V2_TYPE_FINGER :: u32(0x145)
+ZWP_TABLET_TOOL_V2_TYPE_MOUSE :: u32(0x146)
+ZWP_TABLET_TOOL_V2_TYPE_LENS :: u32(0x147)
+
 WL_POINTER_BUTTON_STATE_RELEASED :: u32(0)
 WL_POINTER_BUTTON_STATE_PRESSED :: u32(1)
 
@@ -2445,6 +2925,75 @@ g_touch_listener := Wl_Touch_Listener {
 	cancel      = touch_cancel,
 	shape       = touch_shape,
 	orientation = touch_orientation,
+}
+g_tablet_seat_listener := Zwp_Tablet_Seat_Listener {
+	tablet_added = tablet_seat_tablet_added,
+	tool_added   = tablet_seat_tool_added,
+	pad_added    = tablet_seat_pad_added,
+}
+g_tablet_listener := Zwp_Tablet_Listener {
+	name    = tablet_name,
+	id      = tablet_id,
+	path    = tablet_path,
+	done    = tablet_done,
+	removed = tablet_removed,
+	bustype = tablet_bustype,
+}
+g_tablet_tool_listener := Zwp_Tablet_Tool_Listener {
+	type              = tablet_tool_type,
+	hardware_serial   = tablet_tool_hardware_serial,
+	hardware_id_wacom = tablet_tool_hardware_id_wacom,
+	capability        = tablet_tool_capability,
+	done              = tablet_tool_done,
+	removed           = tablet_tool_removed,
+	proximity_in      = tablet_tool_proximity_in,
+	proximity_out     = tablet_tool_proximity_out,
+	down              = tablet_tool_down,
+	up                = tablet_tool_up,
+	motion            = tablet_tool_motion,
+	pressure          = tablet_tool_pressure,
+	distance          = tablet_tool_distance,
+	tilt              = tablet_tool_tilt,
+	rotation          = tablet_tool_rotation,
+	slider            = tablet_tool_slider,
+	wheel             = tablet_tool_wheel,
+	button            = tablet_tool_button,
+	frame             = tablet_tool_frame,
+}
+g_tablet_pad_listener := Zwp_Tablet_Pad_Listener {
+	group   = tablet_pad_group,
+	path    = tablet_pad_path,
+	buttons = tablet_pad_buttons,
+	done    = tablet_pad_done,
+	button  = tablet_pad_button,
+	enter   = tablet_pad_enter,
+	leave   = tablet_pad_leave,
+	removed = tablet_pad_removed,
+}
+g_tablet_pad_group_listener := Zwp_Tablet_Pad_Group_Listener {
+	buttons     = tablet_pad_group_buttons,
+	ring        = tablet_pad_group_ring,
+	strip       = tablet_pad_group_strip,
+	modes       = tablet_pad_group_modes,
+	done        = tablet_pad_group_done,
+	mode_switch = tablet_pad_group_mode_switch,
+	dial        = tablet_pad_group_dial,
+}
+g_tablet_pad_ring_listener := Zwp_Tablet_Pad_Ring_Listener {
+	source = tablet_pad_ring_source,
+	angle  = tablet_pad_ring_angle,
+	stop   = tablet_pad_ring_stop,
+	frame  = tablet_pad_ring_frame,
+}
+g_tablet_pad_strip_listener := Zwp_Tablet_Pad_Strip_Listener {
+	source   = tablet_pad_strip_source,
+	position = tablet_pad_strip_position,
+	stop     = tablet_pad_strip_stop,
+	frame    = tablet_pad_strip_frame,
+}
+g_tablet_pad_dial_listener := Zwp_Tablet_Pad_Dial_Listener {
+	delta = tablet_pad_dial_delta,
+	frame = tablet_pad_dial_frame,
 }
 g_surface_listener := Wl_Surface_Listener {
 	enter                      = surface_enter,
@@ -2961,6 +3510,16 @@ wl_untrack_global :: proc(name: u32) -> (kind: Global_Kind, found: bool) {
 }
 
 @(private = "file")
+wl_ensure_tablet_seat :: proc() {
+	p := &info.platform
+	if p.wl_tablet_manager == nil || p.wl_seat == nil || p.wl_tablet_seat != nil {return}
+	p.wl_tablet_seat = zwp_tablet_manager_get_tablet_seat(p.wl_tablet_manager, p.wl_seat)
+	if p.wl_tablet_seat != nil {
+		wl_proxy_add_listener(as_proxy(p.wl_tablet_seat), rawptr(&g_tablet_seat_listener), nil)
+	}
+}
+
+@(private = "file")
 wl_ensure_data_device :: proc() {
 	p := &info.platform
 	if p.wl_data_device != nil || p.wl_seat == nil || p.wl_data_device_manager == nil {return}
@@ -2991,6 +3550,7 @@ wl_clear_seat_objects :: proc() {
 	p.wl_axis_cont = {}
 	p.wl_axis_disc = {}
 	clear(&p.wl_touches)
+	wl_pen_destroy_seat_objects()
 }
 
 @(private = "file")
@@ -3044,6 +3604,7 @@ registry_global :: proc "c" (
 		wl_proxy_add_listener(as_proxy(p.wl_seat), rawptr(&g_seat_listener), nil)
 		wl_track_global(name, .Seat)
 		wl_ensure_data_device()
+		wl_ensure_tablet_seat()
 	case "wl_output":
 		out := new(Wayland_Output)
 		out.registry_name = name
@@ -3108,6 +3669,12 @@ registry_global :: proc "c" (
 			nil,
 		)
 		wl_track_global(name, .Icon_Manager)
+	case "zwp_tablet_manager_v2":
+		p.wl_tablet_manager = (^Zwp_Tablet_Manager_V2)(
+			wl_registry_bind(registry, name, &Zwp_Tablet_Manager_V2_Interface, min(version, 2)),
+		)
+		wl_track_global(name, .Tablet_Manager)
+		wl_ensure_tablet_seat()
 	case "zxdg_output_manager_v1":
 		p.wl_xdg_output_manager = (^Zxdg_Output_Manager_V1)(
 			wl_registry_bind(
@@ -3167,6 +3734,9 @@ registry_global_remove :: proc "c" (data: rawptr, registry: ^Wl_Registry, name: 
 		p.wl_xdg_output_manager = nil
 	case .Fractional_Scale_Manager:
 		p.wl_fractional_manager = nil
+	case .Tablet_Manager:
+		wl_pen_destroy_seat_objects()
+		p.wl_tablet_manager = nil
 	}
 	debug_report(.Warning, .Wayland, "Wayland global removed by compositor")
 }
@@ -3224,6 +3794,7 @@ seat_capabilities :: proc "c" (data: rawptr, seat: ^Wl_Seat, capabilities: u32) 
 		p.wl_touch = nil
 	}
 	wl_ensure_data_device()
+	wl_ensure_tablet_seat()
 }
 
 @(private = "file")
@@ -3475,6 +4046,915 @@ touch_shape :: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, major: i32, mi
 
 @(private = "file")
 touch_orientation :: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, orientation: i32) {}
+
+// ---------------------------------------------------------------------------
+// Tablet / pen listeners
+// ---------------------------------------------------------------------------
+
+@(private = "file")
+wl_pen_find :: proc(obj: ^Zwp_Tablet_Tool_V2) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_pens) {
+		if p.wl_pens[i].obj == obj {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+wl_pen_track_for :: proc(obj: ^Zwp_Tablet_Tool_V2) -> int {
+	p := &info.platform
+	idx := wl_pen_find(obj)
+	if idx >= 0 {return idx}
+	if p.wl_pens == nil {p.wl_pens = make([dynamic]Pen_Track)}
+	p.wl_pen_next_id += 1
+	if p.wl_pen_next_id == 0 {p.wl_pen_next_id = 1}
+	append(&p.wl_pens, Pen_Track{obj = obj, id = p.wl_pen_next_id, tool = .Pen})
+	return len(p.wl_pens) - 1
+}
+
+@(private = "file")
+wl_pen_effective_in :: proc(t: Pen_Track) -> bool {
+	return t.in_proximity || (t.has_pending_in && t.pending_in)
+}
+
+@(private = "file")
+wl_pen_send :: proc(t: Pen_Track, win: ^Window, down: bool, action: Pen_Action) {
+	pen_callback(
+		win,
+		t.id,
+		t.x,
+		t.y,
+		t.pressure,
+		t.tilt_x,
+		t.tilt_y,
+		t.rotation,
+		t.tool,
+		down,
+		action,
+	)
+}
+
+@(private = "file")
+wl_pen_snapshot_old :: proc(e: ^Pen_Track) {
+	e.old_x = e.x
+	e.old_y = e.y
+	e.old_tilt_x = e.tilt_x
+	e.old_tilt_y = e.tilt_y
+	e.old_rotation = e.rotation
+	e.has_old = true
+}
+
+@(private = "file")
+wl_pen_old_payload :: proc(t: Pen_Track) -> Pen_Track {
+	c := t
+	c.x = t.old_x
+	c.y = t.old_y
+	c.tilt_x = t.old_tilt_x
+	c.tilt_y = t.old_tilt_y
+	c.rotation = t.old_rotation
+	c.pressure = 0
+	return c
+}
+
+@(private = "file")
+wl_pen_emit_terminated :: proc(t: Pen_Track) {
+	if t.win == nil || !t.in_proximity || t.suppressed {return}
+	if !wl_window_alive(t.win) {return}
+	c := t.has_old ? wl_pen_old_payload(t) : t
+	c.pressure = 0
+	if t.down {
+		wl_pen_send(c, t.win, false, .Cancel)
+		if !wl_window_alive(t.win) {return}
+	}
+	wl_pen_send(c, t.win, false, .Proximity_Out)
+}
+
+@(private = "file")
+wl_pen_reset :: proc(e: ^Pen_Track) {
+	e.win = nil
+	e.pending_win = nil
+	e.tablet = nil
+	e.pending_tablet = nil
+	e.in_proximity = false
+	e.pending_in = false
+	e.has_pending_in = false
+	e.down = false
+	e.pending_down = false
+	e.has_pending_down = false
+	e.x = 0
+	e.y = 0
+	e.pressure = 0
+	e.tilt_x = 0
+	e.tilt_y = 0
+	e.rotation = 0
+	e.dirty = false
+	e.old_x = 0
+	e.old_y = 0
+	e.old_tilt_x = 0
+	e.old_tilt_y = 0
+	e.old_rotation = 0
+	e.has_old = false
+	e.flushing = false
+}
+
+@(private = "file")
+wl_tablet_pad_find :: proc(pad: ^Zwp_Tablet_Pad_V2) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_pads) {
+		if p.wl_pads[i].pad == pad {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+wl_tablet_pad_destroy_at :: proc(idx: int) {
+	p := &info.platform
+	tr := p.wl_pads[idx]
+	for g in tr.groups {
+		for r in g.rings {
+			if r != nil {zwp_tablet_pad_ring_destroy(r)}
+		}
+		for s in g.strips {
+			if s != nil {zwp_tablet_pad_strip_destroy(s)}
+		}
+		for d in g.dials {
+			if d != nil {zwp_tablet_pad_dial_destroy(d)}
+		}
+		if g.group != nil {zwp_tablet_pad_group_destroy(g.group)}
+	}
+	if tr.pad != nil {zwp_tablet_pad_destroy(tr.pad)}
+	for g in tr.groups {
+		delete(g.rings)
+		delete(g.strips)
+		delete(g.dials)
+	}
+	delete(tr.groups)
+	ordered_remove(&p.wl_pads, idx)
+}
+
+@(private = "file")
+wl_tablet_pads_destroy_all :: proc() {
+	p := &info.platform
+	for i := len(p.wl_pads) - 1; i >= 0; i -= 1 {
+		wl_tablet_pad_destroy_at(i)
+	}
+}
+
+@(private = "file")
+wl_pen_destroy_seat_objects :: proc() {
+	p := &info.platform
+	if p.wl_pens != nil && len(p.wl_pens) > 0 {
+		pens := make([dynamic]Pen_Track, context.temp_allocator)
+		for t in p.wl_pens {append(&pens, t)}
+		clear(&p.wl_pens)
+		for t in pens {
+			if wl_window_alive(t.win) {wl_pen_emit_terminated(t)}
+		}
+		for t in pens {
+			if t.obj != nil {zwp_tablet_tool_destroy(t.obj)}
+		}
+	}
+	wl_tablet_pads_destroy_all()
+	if p.wl_tablets != nil {
+		for tab in p.wl_tablets {
+			if tab != nil {zwp_tablet_destroy(tab)}
+		}
+		clear(&p.wl_tablets)
+	}
+	if p.wl_tablet_seat != nil {
+		zwp_tablet_seat_destroy(p.wl_tablet_seat)
+		p.wl_tablet_seat = nil
+	}
+}
+
+@(private = "file")
+wl_pen_window_destroyed :: proc(win: ^Window) {
+	p := &info.platform
+	if win == nil || len(p.wl_pens) == 0 {return}
+	snaps := make([dynamic]Pen_Track, context.temp_allocator)
+	for t in p.wl_pens {
+		if t.win == win || t.pending_win == win {append(&snaps, t)}
+	}
+	for snap in snaps {
+		idx := wl_pen_find(snap.obj)
+		if idx < 0 {continue}
+		cur := p.wl_pens[idx]
+		emitted_here := cur.in_proximity && cur.win == win
+		pending_here := cur.has_pending_in && cur.pending_in && cur.pending_win == win
+		flush_pending_here := cur.flushing && cur.pending_in && cur.pending_win == win
+		flush_other_alive :=
+			(cur.has_pending_in || cur.flushing) &&
+			cur.pending_in &&
+			cur.pending_win != nil &&
+			cur.pending_win != win &&
+			wl_window_alive(cur.pending_win)
+		e := &p.wl_pens[idx]
+		if emitted_here {
+			e.win = nil
+			e.in_proximity = false
+			e.tablet = nil
+		}
+		if pending_here || flush_pending_here {
+			e.pending_win = nil
+			e.pending_in = false
+			e.has_pending_in = false
+			e.pending_tablet = nil
+			e.pending_down = false
+			e.has_pending_down = false
+			if !e.in_proximity {e.down = false}
+		}
+		if !e.in_proximity && !e.has_pending_in && !flush_other_alive {
+			e.down = false
+			e.pending_down = false
+			e.has_pending_down = false
+			e.x = 0
+			e.y = 0
+			e.pressure = 0
+			e.tilt_x = 0
+			e.tilt_y = 0
+			e.rotation = 0
+			e.dirty = false
+			e.has_old = false
+		}
+		if emitted_here {wl_pen_emit_terminated(cur)}
+	}
+}
+
+@(private = "file")
+wl_pen_flush_restore :: proc(
+	obj: ^Zwp_Tablet_Tool_V2,
+	snap_in_valid: bool,
+	snap_in: bool,
+	snap_win: ^Window,
+	snap_tablet: ^Zwp_Tablet_V2,
+	snap_down_valid: bool,
+	snap_down: bool,
+	snap_dirty: bool,
+) {
+	p := &info.platform
+	idx := wl_pen_find(obj)
+	if idx < 0 {return}
+	e := &p.wl_pens[idx]
+	if snap_in_valid {
+		e.pending_in = snap_in
+		e.pending_win = snap_win
+		e.pending_tablet = snap_tablet
+		e.has_pending_in = true
+	}
+	if snap_down_valid {
+		e.pending_down = snap_down
+		e.has_pending_down = true
+	}
+	e.dirty = snap_dirty || e.dirty
+	e.flushing = false
+}
+
+@(private = "file")
+wl_pen_flush_reset :: proc(obj: ^Zwp_Tablet_Tool_V2) {
+	p := &info.platform
+	idx := wl_pen_find(obj)
+	if idx < 0 {return}
+	wl_pen_reset(&p.wl_pens[idx])
+}
+
+@(private = "file")
+wl_pen_frame_flush :: proc(obj: ^Zwp_Tablet_Tool_V2) {
+	p := &info.platform
+	idx := wl_pen_find(obj)
+	if idx < 0 {return}
+	t := p.wl_pens[idx]
+	if t.suppressed {return}
+	if !t.has_pending_in && !t.has_pending_down && !t.dirty {return}
+	snap_in_valid := t.has_pending_in
+	snap_in := t.pending_in
+	snap_win := t.pending_win
+	snap_tablet := t.pending_tablet
+	snap_down_valid := t.has_pending_down
+	snap_down := t.pending_down
+	snap_dirty := t.dirty
+	e := &p.wl_pens[idx]
+	e.has_pending_in = false
+	e.has_pending_down = false
+	e.dirty = false
+	e.flushing = true
+	leaving := snap_in_valid && t.in_proximity && (!snap_in || snap_win != t.win)
+	if leaving {
+		old_win := t.win
+		old_t := t.has_old ? wl_pen_old_payload(t) : t
+		old_t.pressure = 0
+		if t.down && snap_down_valid && !snap_down {
+			e.down = false
+			wl_pen_send(old_t, old_win, false, .Up)
+			idx = wl_pen_find(obj)
+			if idx < 0 {return}
+			e = &p.wl_pens[idx]
+			if e.win != old_win || !e.in_proximity {
+				if snap_in_valid && snap_in && snap_win != nil && wl_window_alive(snap_win) {
+					wl_pen_flush_restore(
+						obj,
+						snap_in_valid,
+						snap_in,
+						snap_win,
+						snap_tablet,
+						snap_down_valid,
+						snap_down,
+						snap_dirty,
+					)
+				} else {
+					wl_pen_flush_reset(obj)
+				}
+				return
+			}
+		}
+		out_down := e.down
+		e.in_proximity = false
+		e.win = nil
+		e.tablet = nil
+		if !snap_in {
+			e.down = false
+			e.x = 0
+			e.y = 0
+			e.pressure = 0
+			e.tilt_x = 0
+			e.tilt_y = 0
+			e.rotation = 0
+		}
+		e.has_old = false
+		wl_pen_send(old_t, old_win, out_down, .Proximity_Out)
+		idx = wl_pen_find(obj)
+		if idx < 0 {return}
+		e = &p.wl_pens[idx]
+		if snap_in && e.pending_win != snap_win {
+			if e.has_pending_in {
+				e.flushing = false
+			} else {
+				wl_pen_flush_reset(obj)
+			}
+			return
+		}
+	}
+	if snap_in_valid && snap_in && !e.in_proximity {
+		if snap_win == nil || !wl_window_alive(snap_win) {
+			wl_pen_flush_reset(obj)
+			return
+		}
+		if e.pending_win != snap_win {
+			if e.has_pending_in {
+				e.flushing = false
+			} else {
+				wl_pen_flush_reset(obj)
+			}
+			return
+		}
+		in_down := e.down
+		e.win = snap_win
+		e.in_proximity = true
+		e.tablet = snap_tablet
+		e.has_old = false
+		wl_pen_send(t, snap_win, in_down, .Proximity_In)
+		idx = wl_pen_find(obj)
+		if idx < 0 {return}
+		e = &p.wl_pens[idx]
+		if e.win != snap_win || !e.in_proximity {
+			if e.has_pending_in {
+				e.flushing = false
+			} else {
+				wl_pen_flush_reset(obj)
+			}
+			return
+		}
+	}
+	if snap_down_valid && e.in_proximity && snap_down != e.down {
+		e.down = snap_down
+		tip_t := t
+		if !snap_down {tip_t.pressure = 0}
+		wl_pen_send(tip_t, e.win, snap_down, snap_down ? Pen_Action.Down : Pen_Action.Up)
+		idx = wl_pen_find(obj)
+		if idx < 0 {return}
+		e = &p.wl_pens[idx]
+		if e.win == nil || !e.in_proximity {
+			if e.has_pending_in {
+				e.flushing = false
+			} else {
+				wl_pen_flush_reset(obj)
+			}
+			return
+		}
+	}
+	if e.in_proximity && e.win != nil && snap_dirty {
+		cur := p.wl_pens[idx]
+		wl_pen_send(cur, cur.win, cur.down, .Move)
+	}
+	idx = wl_pen_find(obj)
+	if idx >= 0 {p.wl_pens[idx].flushing = false}
+}
+
+@(private = "file")
+tablet_seat_tablet_added :: proc "c" (
+	data: rawptr,
+	seat: ^Zwp_Tablet_Seat_V2,
+	tablet: ^Zwp_Tablet_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	if tablet == nil {return}
+	for t in p.wl_tablets {
+		if t == tablet {return}
+	}
+	if p.wl_tablets == nil {p.wl_tablets = make([dynamic]^Zwp_Tablet_V2)}
+	append(&p.wl_tablets, tablet)
+	wl_proxy_add_listener(as_proxy(tablet), rawptr(&g_tablet_listener), nil)
+}
+
+@(private = "file")
+tablet_seat_tool_added :: proc "c" (
+	data: rawptr,
+	seat: ^Zwp_Tablet_Seat_V2,
+	tool: ^Zwp_Tablet_Tool_V2,
+) {
+	context = info.platform.wl_saved_context
+	if tool == nil {return}
+	_ = wl_pen_track_for(tool)
+	wl_proxy_add_listener(as_proxy(tool), rawptr(&g_tablet_tool_listener), nil)
+}
+
+@(private = "file")
+tablet_seat_pad_added :: proc "c" (
+	data: rawptr,
+	seat: ^Zwp_Tablet_Seat_V2,
+	pad: ^Zwp_Tablet_Pad_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	if pad == nil {return}
+	if wl_tablet_pad_find(pad) < 0 {
+		if p.wl_pads == nil {p.wl_pads = make([dynamic]Tablet_Pad_Track)}
+		append(&p.wl_pads, Tablet_Pad_Track{pad = pad, groups = make([dynamic]Tablet_Pad_Group_Track)})
+	}
+	wl_proxy_add_listener(as_proxy(pad), rawptr(&g_tablet_pad_listener), nil)
+}
+
+@(private = "file")
+tablet_name :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, name: cstring) {}
+
+@(private = "file")
+tablet_id :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, vid: u32, pid: u32) {}
+
+@(private = "file")
+tablet_path :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, path: cstring) {}
+
+@(private = "file")
+tablet_done :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2) {}
+
+@(private = "file")
+tablet_bustype :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2, bustype: u32) {}
+
+@(private = "file")
+tablet_removed :: proc "c" (data: rawptr, tablet: ^Zwp_Tablet_V2) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	for i in 0 ..< len(p.wl_tablets) {
+		if p.wl_tablets[i] == tablet {ordered_remove(&p.wl_tablets, i); break}
+	}
+	snaps := make([dynamic]Pen_Track, context.temp_allocator)
+	for t in p.wl_pens {
+		if t.tablet == tablet || t.pending_tablet == tablet {append(&snaps, t)}
+	}
+	for snap in snaps {
+		idx := wl_pen_find(snap.obj)
+		if idx < 0 {continue}
+		cur := p.wl_pens[idx]
+		wl_pen_reset(&p.wl_pens[idx])
+		if wl_window_alive(cur.win) {wl_pen_emit_terminated(cur)}
+	}
+	if tablet != nil {zwp_tablet_destroy(tablet)}
+}
+
+@(private = "file")
+tablet_tool_type :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, tool_type: u32) {
+	context = info.platform.wl_saved_context
+	idx := wl_pen_track_for(tool)
+	if idx < 0 {return}
+	e := &info.platform.wl_pens[idx]
+	switch tool_type {
+	case ZWP_TABLET_TOOL_V2_TYPE_ERASER:
+		e.tool = .Eraser
+	case ZWP_TABLET_TOOL_V2_TYPE_BRUSH:
+		e.tool = .Brush
+	case ZWP_TABLET_TOOL_V2_TYPE_PENCIL:
+		e.tool = .Pencil
+	case ZWP_TABLET_TOOL_V2_TYPE_AIRBRUSH:
+		e.tool = .Airbrush
+	case ZWP_TABLET_TOOL_V2_TYPE_FINGER:
+		e.tool = .Finger
+	case ZWP_TABLET_TOOL_V2_TYPE_MOUSE, ZWP_TABLET_TOOL_V2_TYPE_LENS:
+		e.tool = .Mouse
+	case ZWP_TABLET_TOOL_V2_TYPE_PEN:
+		e.tool = .Pen
+	case:
+		e.suppressed = true
+	}
+}
+
+@(private = "file")
+tablet_tool_hardware_serial :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	hi: u32,
+	lo: u32,
+) {}
+
+@(private = "file")
+tablet_tool_hardware_id_wacom :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	hi: u32,
+	lo: u32,
+) {}
+
+@(private = "file")
+tablet_tool_capability :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	capability: u32,
+) {}
+
+@(private = "file")
+tablet_tool_done :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2) {}
+
+@(private = "file")
+tablet_tool_removed :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx >= 0 {
+		t := p.wl_pens[idx]
+		ordered_remove(&p.wl_pens, idx)
+		wl_pen_emit_terminated(t)
+	}
+	if tool != nil {zwp_tablet_tool_destroy(tool)}
+}
+
+@(private = "file")
+tablet_tool_proximity_in :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	serial: u32,
+	tablet: ^Zwp_Tablet_V2,
+	surface: ^Wl_Surface,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_track_for(tool)
+	if idx < 0 {return}
+	e := &p.wl_pens[idx]
+	if e.suppressed {return}
+	e.pending_tablet = tablet
+	e.pending_win = wl_window_by_surface(surface)
+	if e.in_proximity && e.pending_win != e.win {wl_pen_snapshot_old(e)}
+	e.pending_in = e.pending_win != nil
+	e.has_pending_in = true
+	e.dirty = false
+}
+
+@(private = "file")
+tablet_tool_proximity_out :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	e := &p.wl_pens[idx]
+	if e.suppressed {return}
+	wl_pen_snapshot_old(e)
+	e.pending_tablet = nil
+	e.pending_win = nil
+	e.pending_in = false
+	e.has_pending_in = true
+	e.dirty = false
+}
+
+@(private = "file")
+tablet_tool_down :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, serial: u32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	e := &p.wl_pens[idx]
+	if e.suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	e.pending_down = true
+	e.has_pending_down = true
+}
+
+@(private = "file")
+tablet_tool_up :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	e := &p.wl_pens[idx]
+	if e.suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	e.pending_down = false
+	e.has_pending_down = true
+}
+
+@(private = "file")
+tablet_tool_motion :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, x: i32, y: i32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	if p.wl_pens[idx].suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	xi, yi := i32(wl_fixed_to_f32(x)), i32(wl_fixed_to_f32(y))
+	e := &p.wl_pens[idx]
+	if e.x != xi || e.y != yi {e.dirty = true}
+	e.x, e.y = xi, yi
+}
+
+@(private = "file")
+tablet_tool_pressure :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, pressure: u32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	if p.wl_pens[idx].suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	v := min(max(f32(pressure) / 65535.0, 0), 1)
+	e := &p.wl_pens[idx]
+	if e.pressure != v {e.dirty = true}
+	e.pressure = v
+}
+
+@(private = "file")
+tablet_tool_distance :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, distance: u32) {}
+
+@(private = "file")
+tablet_tool_tilt :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	tilt_x: i32,
+	tilt_y: i32,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	if p.wl_pens[idx].suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	tx := min(max(wl_fixed_to_f32(tilt_x), -90), 90)
+	ty := min(max(wl_fixed_to_f32(tilt_y), -90), 90)
+	e := &p.wl_pens[idx]
+	if e.tilt_x != tx || e.tilt_y != ty {e.dirty = true}
+	e.tilt_x, e.tilt_y = tx, ty
+}
+
+@(private = "file")
+tablet_tool_rotation :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	degrees: i32,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_pen_find(tool)
+	if idx < 0 {return}
+	if p.wl_pens[idx].suppressed {return}
+	if !wl_pen_effective_in(p.wl_pens[idx]) {return}
+	r := wl_fixed_to_f32(degrees)
+	r -= f32(i32(r / 360.0)) * 360.0
+	for r < 0 {r += 360}
+	for r >= 360 {r -= 360}
+	e := &p.wl_pens[idx]
+	if e.rotation != r {e.dirty = true}
+	e.rotation = r
+}
+
+@(private = "file")
+tablet_tool_slider :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, position: i32) {}
+
+@(private = "file")
+tablet_tool_wheel :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	degrees: i32,
+	clicks: i32,
+) {}
+
+@(private = "file")
+tablet_tool_button :: proc "c" (
+	data: rawptr,
+	tool: ^Zwp_Tablet_Tool_V2,
+	serial: u32,
+	button: u32,
+	state: u32,
+) {}
+
+@(private = "file")
+tablet_tool_frame :: proc "c" (data: rawptr, tool: ^Zwp_Tablet_Tool_V2, time: u32) {
+	context = info.platform.wl_saved_context
+	wl_pen_frame_flush(tool)
+}
+
+@(private = "file")
+wl_tablet_pad_group_find :: proc(pad_idx: int, group: ^Zwp_Tablet_Pad_Group_V2) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_pads[pad_idx].groups) {
+		if p.wl_pads[pad_idx].groups[i].group == group {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+tablet_pad_group :: proc "c" (
+	data: rawptr,
+	pad: ^Zwp_Tablet_Pad_V2,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	if pad == nil || group == nil {return}
+	pidx := wl_tablet_pad_find(pad)
+	if pidx < 0 {
+		if p.wl_pads == nil {p.wl_pads = make([dynamic]Tablet_Pad_Track)}
+		append(&p.wl_pads, Tablet_Pad_Track{pad = pad, groups = make([dynamic]Tablet_Pad_Group_Track)})
+		pidx = len(p.wl_pads) - 1
+	}
+	if wl_tablet_pad_group_find(pidx, group) >= 0 {return}
+	append(
+		&p.wl_pads[pidx].groups,
+		Tablet_Pad_Group_Track{
+			group = group,
+			rings = make([dynamic]^Zwp_Tablet_Pad_Ring_V2),
+			strips = make([dynamic]^Zwp_Tablet_Pad_Strip_V2),
+			dials = make([dynamic]^Zwp_Tablet_Pad_Dial_V2),
+		},
+	)
+	wl_proxy_add_listener(as_proxy(group), rawptr(&g_tablet_pad_group_listener), rawptr(pad))
+}
+
+@(private = "file")
+tablet_pad_path :: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, path: cstring) {}
+
+@(private = "file")
+tablet_pad_buttons :: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2, buttons: u32) {}
+
+@(private = "file")
+tablet_pad_done :: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2) {}
+
+@(private = "file")
+tablet_pad_button :: proc "c" (
+	data: rawptr,
+	pad: ^Zwp_Tablet_Pad_V2,
+	time: u32,
+	button: u32,
+	state: u32,
+) {}
+
+@(private = "file")
+tablet_pad_enter :: proc "c" (
+	data: rawptr,
+	pad: ^Zwp_Tablet_Pad_V2,
+	serial: u32,
+	tablet: ^Zwp_Tablet_V2,
+	surface: ^Wl_Surface,
+) {}
+
+@(private = "file")
+tablet_pad_leave :: proc "c" (
+	data: rawptr,
+	pad: ^Zwp_Tablet_Pad_V2,
+	serial: u32,
+	surface: ^Wl_Surface,
+) {}
+
+@(private = "file")
+tablet_pad_removed :: proc "c" (data: rawptr, pad: ^Zwp_Tablet_Pad_V2) {
+	context = info.platform.wl_saved_context
+	if pad == nil {return}
+	idx := wl_tablet_pad_find(pad)
+	if idx >= 0 {wl_tablet_pad_destroy_at(idx)} else {zwp_tablet_pad_destroy(pad)}
+}
+
+@(private = "file")
+tablet_pad_group_buttons :: proc "c" (
+	data: rawptr,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+	buttons: ^Wl_Array,
+) {}
+
+@(private = "file")
+tablet_pad_group_ring :: proc "c" (
+	data: rawptr,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+	ring: ^Zwp_Tablet_Pad_Ring_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	pad := (^Zwp_Tablet_Pad_V2)(data)
+	if pad == nil || group == nil || ring == nil {return}
+	pidx := wl_tablet_pad_find(pad)
+	if pidx < 0 {return}
+	gidx := wl_tablet_pad_group_find(pidx, group)
+	if gidx < 0 {return}
+	for r in p.wl_pads[pidx].groups[gidx].rings {
+		if r == ring {return}
+	}
+	append(&p.wl_pads[pidx].groups[gidx].rings, ring)
+	wl_proxy_add_listener(as_proxy(ring), rawptr(&g_tablet_pad_ring_listener), rawptr(group))
+}
+
+@(private = "file")
+tablet_pad_group_strip :: proc "c" (
+	data: rawptr,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+	strip: ^Zwp_Tablet_Pad_Strip_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	pad := (^Zwp_Tablet_Pad_V2)(data)
+	if pad == nil || group == nil || strip == nil {return}
+	pidx := wl_tablet_pad_find(pad)
+	if pidx < 0 {return}
+	gidx := wl_tablet_pad_group_find(pidx, group)
+	if gidx < 0 {return}
+	for s in p.wl_pads[pidx].groups[gidx].strips {
+		if s == strip {return}
+	}
+	append(&p.wl_pads[pidx].groups[gidx].strips, strip)
+	wl_proxy_add_listener(as_proxy(strip), rawptr(&g_tablet_pad_strip_listener), rawptr(group))
+}
+
+@(private = "file")
+tablet_pad_group_modes :: proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2, modes: u32) {}
+
+@(private = "file")
+tablet_pad_group_done :: proc "c" (data: rawptr, group: ^Zwp_Tablet_Pad_Group_V2) {}
+
+@(private = "file")
+tablet_pad_group_mode_switch :: proc "c" (
+	data: rawptr,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+	time: u32,
+	serial: u32,
+	mode: u32,
+) {}
+
+@(private = "file")
+tablet_pad_group_dial :: proc "c" (
+	data: rawptr,
+	group: ^Zwp_Tablet_Pad_Group_V2,
+	dial: ^Zwp_Tablet_Pad_Dial_V2,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	pad := (^Zwp_Tablet_Pad_V2)(data)
+	if pad == nil || group == nil || dial == nil {return}
+	pidx := wl_tablet_pad_find(pad)
+	if pidx < 0 {return}
+	gidx := wl_tablet_pad_group_find(pidx, group)
+	if gidx < 0 {return}
+	for d in p.wl_pads[pidx].groups[gidx].dials {
+		if d == dial {return}
+	}
+	append(&p.wl_pads[pidx].groups[gidx].dials, dial)
+	wl_proxy_add_listener(as_proxy(dial), rawptr(&g_tablet_pad_dial_listener), rawptr(group))
+}
+
+@(private = "file")
+tablet_pad_ring_source :: proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, source: u32) {}
+
+@(private = "file")
+tablet_pad_ring_angle :: proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, degrees: i32) {}
+
+@(private = "file")
+tablet_pad_ring_stop :: proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2) {}
+
+@(private = "file")
+tablet_pad_ring_frame :: proc "c" (data: rawptr, ring: ^Zwp_Tablet_Pad_Ring_V2, time: u32) {}
+
+@(private = "file")
+tablet_pad_strip_source :: proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2, source: u32) {}
+
+@(private = "file")
+tablet_pad_strip_position :: proc "c" (
+	data: rawptr,
+	strip: ^Zwp_Tablet_Pad_Strip_V2,
+	position: u32,
+) {}
+
+@(private = "file")
+tablet_pad_strip_stop :: proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2) {}
+
+@(private = "file")
+tablet_pad_strip_frame :: proc "c" (data: rawptr, strip: ^Zwp_Tablet_Pad_Strip_V2, time: u32) {}
+
+@(private = "file")
+tablet_pad_dial_delta :: proc "c" (data: rawptr, dial: ^Zwp_Tablet_Pad_Dial_V2, value120: i32) {}
+
+@(private = "file")
+tablet_pad_dial_frame :: proc "c" (data: rawptr, dial: ^Zwp_Tablet_Pad_Dial_V2, time: u32) {}
 
 @(private = "file")
 keyboard_keymap :: proc "c" (
@@ -4459,6 +5939,7 @@ data_device_selection :: proc "c" (
 
 wayland_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	init_xdg_interfaces()
+	init_tablet_interfaces()
 	wl_load_optional_libs()
 	p := &info.platform
 	p.class_name = class_name
@@ -4474,6 +5955,9 @@ wayland_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	p.wl_outputs = make([dynamic]^Wayland_Output)
 	p.wl_activation_requests = make([dynamic]^Activation_Request)
 	p.wl_touches = make([dynamic]Touch_Track)
+	p.wl_tablets = make([dynamic]^Zwp_Tablet_V2)
+	p.wl_pens = make([dynamic]Pen_Track)
+	p.wl_pads = make([dynamic]Tablet_Pad_Track)
 	p.wl_globals = make([dynamic]Wl_Global_Entry)
 	p.wl_icon_sizes = make([dynamic]i32)
 
@@ -4548,6 +6032,7 @@ wayland_deinit :: proc() {
 	if p.wl_dnd_offer != nil {wl_data_offer_destroy(p.wl_dnd_offer); p.wl_dnd_offer = nil}
 	if p.wl_pointer != nil {wl_proxy_destroy(as_proxy(p.wl_pointer)); p.wl_pointer = nil}
 	if p.wl_keyboard != nil {wl_proxy_destroy(as_proxy(p.wl_keyboard)); p.wl_keyboard = nil}
+	wl_pen_destroy_seat_objects()
 	if p.wl_seat != nil {wl_proxy_destroy(as_proxy(p.wl_seat)); p.wl_seat = nil}
 	if p.wl_touch != nil {wl_proxy_destroy(as_proxy(p.wl_touch)); p.wl_touch = nil}
 	if p.wl_relative_pointer !=
@@ -4556,6 +6041,9 @@ wayland_deinit :: proc() {
 	wl_clear_mimes(p.wl_clip_mimes[:], &p.wl_clip_mime_count)
 	wl_clear_mimes(p.wl_dnd_mimes[:], &p.wl_dnd_mime_count)
 	if p.wl_touches != nil {delete(p.wl_touches); p.wl_touches = nil}
+	if p.wl_tablets != nil {delete(p.wl_tablets); p.wl_tablets = nil}
+	if p.wl_pens != nil {delete(p.wl_pens); p.wl_pens = nil}
+	if p.wl_pads != nil {delete(p.wl_pads); p.wl_pads = nil}
 	if p.wl_globals != nil {delete(p.wl_globals); p.wl_globals = nil}
 	if p.wl_icon_sizes != nil {delete(p.wl_icon_sizes); p.wl_icon_sizes = nil}
 
@@ -4609,6 +6097,7 @@ wayland_deinit :: proc() {
 	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_xdg_output_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_xdg_output_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_xdg_output_manager = nil}
 	if p.wl_fractional_manager !=
 	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_fractional_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_fractional_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_fractional_manager = nil}
+	if p.wl_tablet_manager != nil {zwp_tablet_manager_destroy(p.wl_tablet_manager); p.wl_tablet_manager = nil}
 	if p.wl_xdg_wm_base !=
 	   nil {wl_proxy_destroy(as_proxy(p.wl_xdg_wm_base)); p.wl_xdg_wm_base = nil}
 	if p.wl_shm != nil {wl_proxy_destroy(as_proxy(p.wl_shm)); p.wl_shm = nil}
@@ -4832,6 +6321,7 @@ wl_window_close :: proc(win: ^Window) {
 	for i := len(p.wl_touches) - 1; i >= 0; i -= 1 {
 		if p.wl_touches[i].win == win {ordered_remove(&p.wl_touches, i)}
 	}
+	wl_pen_window_destroyed(win)
 	for req in p.wl_activation_requests {
 		if req != nil && req.surface == ws.wl_surface {req.surface = nil}
 	}

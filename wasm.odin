@@ -14,6 +14,13 @@ import webgl "vendor:wasm/WebGL"
 // Platform types
 // ---------------------------------------------------------------------------
 
+Wasm_Pen_Track :: struct {
+	id:   u32,
+	win:  ^Window,
+	x, y: i32,
+	down: bool,
+}
+
 Platform_Info :: struct {
 	canvas_count:     int,
 	active:           ^Window,
@@ -31,6 +38,7 @@ Platform_Info :: struct {
 	// Last pointer position seen, in client coordinates.
 	mouse_x, mouse_y: i32,
 	mouse_valid:      bool,
+	pens:             [dynamic]Wasm_Pen_Track,
 
 	// Currently bound WebGL context (the browser has one current context).
 	gl_current:       ^GL_Context,
@@ -549,6 +557,10 @@ platform_deinit :: proc() {
 	p.focused = nil
 	p.gl_current = nil
 	p.mouse_valid = false
+	pen_tracks := p.pens
+	p.pens = nil
+	pen_cancel_tracks(pen_tracks[:])
+	if pen_tracks != nil {delete(pen_tracks)}
 	p.canvas_count = 0
 	p.stop_flag = false
 	p.page_hidden = false
@@ -566,6 +578,7 @@ register_window_events :: proc(win: ^Window) {
 	add_element_event(win, .Pointer_Enter, on_pointer_enter)
 	add_element_event(win, .Pointer_Leave, on_pointer_leave)
 	add_element_event(win, .Pointer_Cancel, on_pointer_cancel)
+	wasm_js.add_custom_event_listener(win.src.canvas, "pointerout", rawptr(win), on_pointer_out)
 	add_element_event(win, .Wheel, on_wheel)
 	add_element_event(win, .Focus, on_focus)
 	add_element_event(win, .Blur, on_blur)
@@ -586,6 +599,7 @@ unregister_window_events :: proc(win: ^Window) {
 	remove_element_event(win, .Pointer_Enter, on_pointer_enter)
 	remove_element_event(win, .Pointer_Leave, on_pointer_leave)
 	remove_element_event(win, .Pointer_Cancel, on_pointer_cancel)
+	wasm_js.remove_custom_event_listener(win.src.canvas, "pointerout", rawptr(win), on_pointer_out)
 	remove_element_event(win, .Wheel, on_wheel)
 	remove_element_event(win, .Focus, on_focus)
 	remove_element_event(win, .Blur, on_blur)
@@ -628,6 +642,19 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) 
 
 platform_window_close :: proc(win: ^Window) {
 	if win == nil {return}
+
+	pen_tracks: [dynamic]Wasm_Pen_Track
+	for i := 0; i < len(info.platform.pens); {
+		if info.platform.pens[i].win == win {
+			append(&pen_tracks, info.platform.pens[i])
+			ordered_remove(&info.platform.pens, i)
+		} else {
+			i += 1
+		}
+	}
+	pen_cancel_tracks(pen_tracks[:])
+	if pen_tracks != nil {delete(pen_tracks)}
+	if !wasm_window_alive(win) {return}
 
 	unregister_window_events(win)
 	teardown_drop(win.src.canvas)
@@ -969,12 +996,176 @@ track_pointer :: proc(win: ^Window, e: wasm_js.Event) {
 }
 
 @(private = "file")
+is_pen_pointer :: proc(e: wasm_js.Event) -> bool {
+	return e.mouse.pointer.pointer_type == .Pen
+}
+
+@(private = "file")
+pen_id :: proc(e: wasm_js.Event) -> u32 {
+	return u32(i32(e.mouse.pointer.pointer_id))
+}
+
+@(private = "file")
+pen_find :: proc(win: ^Window, id: u32) -> int {
+	for t, i in info.platform.pens {
+		if t.win == win && t.id == id {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+wasm_window_alive :: proc(win: ^Window) -> bool {
+	if win == nil || info == nil {return false}
+	for w := info.root; w != nil; w = w.next {
+		if w == win {return true}
+	}
+	return false
+}
+
+@(private = "file")
+pen_cancel_tracks :: proc(tracks: []Wasm_Pen_Track) {
+	for t in tracks {
+		if !wasm_window_alive(t.win) {continue}
+		if t.down {
+			pen_callback(t.win, t.id, t.x, t.y, 0, 0, 0, 0, .Pen, false, .Cancel)
+			if !wasm_window_alive(t.win) {continue}
+		}
+		pen_callback(t.win, t.id, t.x, t.y, 0, 0, 0, 0, .Pen, false, .Proximity_Out)
+	}
+}
+
+@(private = "file")
+pen_ensure :: proc(win: ^Window, id: u32, x, y: i32) -> (idx: int, fresh: bool) {
+	idx = pen_find(win, id)
+	if idx >= 0 {
+		info.platform.pens[idx].x = x
+		info.platform.pens[idx].y = y
+		return idx, false
+	}
+	append(&info.platform.pens, Wasm_Pen_Track{id = id, win = win, x = x, y = y})
+	return len(info.platform.pens) - 1, true
+}
+
+@(private = "file")
+pen_emit :: proc(
+	win: ^Window,
+	e: wasm_js.Event,
+	x, y: i32,
+	pressure: f32,
+	down: bool,
+	action: Pen_Action,
+) {
+	rotation := f32(e.mouse.pointer.twist)
+	if rotation != rotation {rotation = 0}
+	for rotation < 0 {rotation += 360}
+	for rotation >= 360 {rotation -= 360}
+	pen_callback(
+		win,
+		pen_id(e),
+		x,
+		y,
+		pressure,
+		clamp(f32(e.mouse.pointer.tilt[0]), -90, 90),
+		clamp(f32(e.mouse.pointer.tilt[1]), -90, 90),
+		rotation,
+		.Pen,
+		down,
+		action,
+	)
+}
+
+@(private = "file")
+pen_pressure :: proc(e: wasm_js.Event) -> f32 {
+	return clamp(f32(e.mouse.pointer.pressure), 0, 1)
+}
+
+@(private = "file")
+pen_down_state :: proc(e: wasm_js.Event) -> bool {
+	return (0 in e.mouse.buttons) || pen_pressure(e) > 0
+}
+
+@(private = "file")
+pen_on_enter :: proc(win: ^Window, e: wasm_js.Event) {
+	x, y := pointer_pos(e)
+	_, fresh := pen_ensure(win, pen_id(e), x, y)
+	if !fresh {return}
+	pen_emit(win, e, x, y, 0, false, .Proximity_In)
+}
+
+@(private = "file")
+pen_on_move :: proc(win: ^Window, e: wasm_js.Event) {
+	x, y := pointer_pos(e)
+	pressure := pen_pressure(e)
+	idx, fresh := pen_ensure(win, pen_id(e), x, y)
+	if fresh {pen_emit(win, e, x, y, 0, false, .Proximity_In)}
+	idx = pen_find(win, pen_id(e))
+	if idx < 0 {return}
+	down := pen_down_state(e)
+	info.platform.pens[idx].down = down
+	pen_emit(win, e, x, y, pressure, down, .Move)
+}
+
+@(private = "file")
+pen_on_down :: proc(win: ^Window, e: wasm_js.Event) {
+	x, y := pointer_pos(e)
+	pressure := pen_pressure(e)
+	idx, fresh := pen_ensure(win, pen_id(e), x, y)
+	if fresh {pen_emit(win, e, x, y, 0, false, .Proximity_In)}
+	idx = pen_find(win, pen_id(e))
+	if idx < 0 {return}
+	if info.platform.pens[idx].down {
+		pen_emit(win, e, x, y, pressure, true, .Move)
+		return
+	}
+	info.platform.pens[idx].down = true
+	pen_emit(win, e, x, y, pressure, true, .Down)
+}
+
+@(private = "file")
+pen_on_up :: proc(win: ^Window, e: wasm_js.Event) {
+	idx := pen_find(win, pen_id(e))
+	if idx < 0 {return}
+	x, y := pointer_pos(e)
+	info.platform.pens[idx].x = x
+	info.platform.pens[idx].y = y
+	info.platform.pens[idx].down = false
+	pen_emit(win, e, x, y, 0, false, .Up)
+}
+
+@(private = "file")
+pen_on_leave :: proc(win: ^Window, e: wasm_js.Event) {
+	idx := pen_find(win, pen_id(e))
+	if idx < 0 {return}
+	t := info.platform.pens[idx]
+	ordered_remove(&info.platform.pens, idx)
+	if t.down {
+		pen_emit(win, e, t.x, t.y, 0, false, .Cancel)
+		if !wasm_window_alive(win) {return}
+	}
+	pen_emit(win, e, t.x, t.y, 0, false, .Proximity_Out)
+}
+
+@(private = "file")
+pen_on_cancel :: proc(win: ^Window, e: wasm_js.Event) {
+	idx := pen_find(win, pen_id(e))
+	if idx < 0 {return}
+	t := info.platform.pens[idx]
+	ordered_remove(&info.platform.pens, idx)
+	pen_emit(win, e, t.x, t.y, 0, false, .Cancel)
+	if !wasm_window_alive(win) {return}
+	pen_emit(win, e, t.x, t.y, 0, false, .Proximity_Out)
+}
+
+@(private = "file")
 on_pointer_move :: proc(e: wasm_js.Event) {
 	win := (^Window)(e.user_data)
 	if win == nil {return}
 	track_pointer(win, e)
+	if is_pen_pointer(e) {pen_on_move(win, e)}
+	if !wasm_window_alive(win) {return}
 
 	mouse_motion_callback(win, win.src.mouse_x, win.src.mouse_y)
+	if !wasm_window_alive(win) {return}
 	if win.internal.raw_mouse || win.internal.capture_mouse {
 		raw_motion_callback(win, f32(e.mouse.movement[0]), f32(e.mouse.movement[1]))
 	}
@@ -1002,6 +1193,8 @@ on_pointer_down :: proc(e: wasm_js.Event) {
 	win := (^Window)(e.user_data)
 	if win == nil {return}
 	track_pointer(win, e)
+	if is_pen_pointer(e) {pen_on_down(win, e)}
+	if !wasm_window_alive(win) {return}
 	b := mouse_button(e.mouse.button)
 	if b != .Count {mouse_button_callback(win, b, true)}
 }
@@ -1011,6 +1204,8 @@ on_pointer_up :: proc(e: wasm_js.Event) {
 	win := (^Window)(e.user_data)
 	if win == nil {return}
 	track_pointer(win, e)
+	if is_pen_pointer(e) {pen_on_up(win, e)}
+	if !wasm_window_alive(win) {return}
 	b := mouse_button(e.mouse.button)
 	if b != .Count {mouse_button_callback(win, b, false)}
 }
@@ -1022,6 +1217,8 @@ on_pointer_enter :: proc(e: wasm_js.Event) {
 	x, y := pointer_pos(e)
 	win.src.mouse_x, win.src.mouse_y = x, y
 	win.src.mouse_valid = true
+	if is_pen_pointer(e) {pen_on_enter(win, e)}
+	if !wasm_window_alive(win) {return}
 	mouse_notify_callback(win, x, y, true)
 }
 
@@ -1029,15 +1226,27 @@ on_pointer_enter :: proc(e: wasm_js.Event) {
 on_pointer_leave :: proc(e: wasm_js.Event) {
 	win := (^Window)(e.user_data)
 	if win == nil {return}
+	if is_pen_pointer(e) {pen_on_leave(win, e)}
+	if !wasm_window_alive(win) {return}
 	mouse_notify_callback(win, win.src.mouse_x, win.src.mouse_y, false)
+}
+
+@(private = "file")
+on_pointer_out :: proc(e: wasm_js.Event) {
+	win := (^Window)(e.user_data)
+	if win == nil {return}
+	if is_pen_pointer(e) {pen_on_leave(win, e)}
 }
 
 @(private = "file")
 on_pointer_cancel :: proc(e: wasm_js.Event) {
 	win := (^Window)(e.user_data)
 	if win == nil {return}
+	if is_pen_pointer(e) {pen_on_cancel(win, e)}
+	if !wasm_window_alive(win) {return}
 	for b in Mouse_Button {
 		if b == .Count {continue}
+		if !wasm_window_alive(win) {return}
 		if is_mouse_down(b) {mouse_button_callback(win, b, false)}
 	}
 }

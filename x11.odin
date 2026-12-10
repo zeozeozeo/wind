@@ -77,6 +77,36 @@ X11_Pressure_Axis :: struct {
 	min, max:   f64,
 }
 
+X11_Pen_Track :: struct {
+	deviceid: i32,
+	sourceid: i32,
+	id:       u32,
+	win:      ^Window,
+	x, y:     i32,
+	pressure: f32,
+	tilt_x:   f32,
+	tilt_y:   f32,
+	rotation: f32,
+	tool:     Pen_Tool,
+	down:     bool,
+}
+
+X11_Pen_Device :: struct {
+	is_pen:   bool,
+	eraser:   bool,
+	pressure: X11_Pressure_Axis,
+	tilt_x:   X11_Pressure_Axis,
+	tilt_y:   X11_Pressure_Axis,
+	rotation: X11_Pressure_Axis,
+	alloc_id: u32,
+}
+
+X11_Pen_Id_Name :: struct {
+	len: u32,
+	id:  u32,
+	buf: [256]u8,
+}
+
 X11_Incr_State :: struct {
 	active:     bool,
 	done:       bool,
@@ -111,6 +141,10 @@ X11_Info :: struct {
 	egl_display:       rawptr,
 	ctx_refs:          map[^GL_Context]int,
 	touches:           [dynamic]X11_Touch_Track,
+	pens:              [dynamic]X11_Pen_Track,
+	pen_devices:       map[i32]X11_Pen_Device,
+	pen_id_names:      [dynamic]X11_Pen_Id_Name,
+	next_pen_id:       u32,
 	pressure_axes:     map[i32]X11_Pressure_Axis,
 	sel_notify_property: xlib.Atom,
 	sel_notify_valid:  bool,
@@ -405,6 +439,9 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 
 	p.windows = make(map[xlib.Window]^Window)
 	p.touches = make([dynamic]X11_Touch_Track)
+	p.pens = make([dynamic]X11_Pen_Track)
+	p.pen_devices = make(map[i32]X11_Pen_Device)
+	p.pen_id_names = make([dynamic]X11_Pen_Id_Name)
 	p.pressure_axes = make(map[i32]X11_Pressure_Axis)
 	p.ctx_refs = make(map[^GL_Context]int)
 
@@ -442,6 +479,7 @@ x11_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 		xlib.XISetMask(&mask[0], .HierarchyChanged)
 		em := xlib.XIEventMask{deviceid = xlib.XIAllDevices, mask_len = i32(len(mask)), mask = &mask[0]}
 		xlib.XISelectEvents(p.display, xlib.DefaultRootWindow(p.display), &em, 1)
+		x11_pen_refresh_all()
 	}
 
 	xlib.SetLocaleModifiers("")
@@ -571,6 +609,10 @@ x11_deinit :: proc() {
 	p.unix_clipboard = {}
 	if p.windows != nil {delete(p.windows); p.windows = nil}
 	if p.touches != nil {delete(p.touches); p.touches = nil}
+	if p.pens != nil {delete(p.pens); p.pens = nil}
+	if p.pen_devices != nil {delete(p.pen_devices); p.pen_devices = nil}
+	if p.pen_id_names != nil {delete(p.pen_id_names); p.pen_id_names = nil}
+	p.next_pen_id = 0
 	if p.pressure_axes != nil {delete(p.pressure_axes); p.pressure_axes = nil}
 	if p.ctx_refs != nil {delete(p.ctx_refs); p.ctx_refs = nil}
 	x11_incr_reset()
@@ -809,9 +851,12 @@ x11_handle_hierarchy :: proc(ev: ^XI_Hierarchy_Event) {
 	for i in 0 ..< int(ev.num_info) {
 		inf := &ev.info[i]
 		if p.pressure_axes != nil {delete_key(&p.pressure_axes, inf.deviceid)}
-		if (inf.flags & ((1 << 1) | (1 << 3) | (1 << 7))) == 0 {continue}
+		if p.pen_devices != nil {delete_key(&p.pen_devices, inf.deviceid)}
+		if (inf.flags & ((1 << 1) | (1 << 3) | (1 << 5) | (1 << 7))) == 0 {continue}
 		x11_cancel_touches(match_device = inf.deviceid, use_device = true)
+		x11_cancel_pens(match_device = inf.deviceid, use_device = true)
 	}
+	x11_pen_refresh_all()
 }
 
 @(private = "file")
@@ -824,6 +869,449 @@ x11_select_touch :: proc(win: ^Window) {
 	xlib.XISetMask(&mask[0], .TouchEnd)
 	em := xlib.XIEventMask{deviceid = xlib.XIAllMasterDevices, mask_len = i32(len(mask)), mask = &mask[0]}
 	xlib.XISelectEvents(p.display, win.src.window, &em, 1)
+}
+
+// ---------------------------------------------------------------------------
+// Pen (XInput2 pointer valuators)
+// ---------------------------------------------------------------------------
+
+X11_Pen_Values :: struct {
+	pressure: f32,
+	tilt_x:   f32,
+	tilt_y:   f32,
+	rotation: f32,
+}
+
+// Enter/Leave share the XI_Device_Event prefix through event_y; read buttons only via this layout.
+XI_Enter_Event :: struct {
+	type:         xlib.EventType,
+	serial:       u64,
+	send_event:   b32,
+	display:      ^xlib.Display,
+	extension:    i32,
+	evtype:       xlib.XIEventType,
+	time:         xlib.Time,
+	deviceid:     i32,
+	sourceid:     i32,
+	detail:       i32,
+	root:         xlib.Window,
+	event:        xlib.Window,
+	child:        xlib.Window,
+	root_x:       f64,
+	root_y:       f64,
+	event_x:      f64,
+	event_y:      f64,
+	mode:         i32,
+	focus:        b32,
+	same_screen:  b32,
+	buttons:      XI_Button_State,
+	mods:         XI_Modifier_State,
+	group:        XI_Modifier_State,
+}
+
+@(private = "file")
+x11_contains_ci :: proc(s, needle: string) -> bool {
+	if len(needle) == 0 {return true}
+	if len(needle) > len(s) {return false}
+	for i in 0 ..= len(s) - len(needle) {
+		ok := true
+		for j in 0 ..< len(needle) {
+			c := s[i + j]
+			if c >= 'A' && c <= 'Z' {c += 32}
+			if c != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {return true}
+	}
+	return false
+}
+
+@(private = "file")
+x11_pen_alloc_id :: proc(name: string) -> u32 {
+	p := &info.platform
+	n := min(len(name), 256)
+	truncated := name[:n]
+	for i in 0 ..< len(p.pen_id_names) {
+		e := &p.pen_id_names[i]
+		if int(e.len) == n && string(e.buf[:e.len]) == truncated {return e.id}
+	}
+	p.next_pen_id += 1
+	if p.next_pen_id == 0 {p.next_pen_id += 1}
+	if p.pen_id_names != nil {
+		e: X11_Pen_Id_Name
+		e.len = u32(n)
+		e.id = p.next_pen_id
+		for i in 0 ..< n {e.buf[i] = truncated[i]}
+		append(&p.pen_id_names, e)
+	}
+	return p.next_pen_id
+}
+
+@(private = "file")
+x11_pen_empty_device :: proc() -> X11_Pen_Device {
+	return {pressure = {axis = -1}, tilt_x = {axis = -1}, tilt_y = {axis = -1}, rotation = {axis = -1}}
+}
+
+@(private = "file")
+x11_pen_classify :: proc(dev: ^XI_Device_Info) -> X11_Pen_Device {
+	p := &info.platform
+	res := x11_pen_empty_device()
+	if dev == nil || p.display == nil || !p.xi_available {return res}
+	// XI2.h: SlavePointer=3, FloatingSlave=5 (unselected until attached); masters excluded.
+	if dev.use != 3 && dev.use != 5 {return res}
+	if !dev.enabled {return res}
+	name_str := ""
+	if dev.name != nil {name_str = string(dev.name)}
+	res.eraser = x11_contains_ci(name_str, "eraser")
+	if !res.eraser && !x11_contains_ci(name_str, "pen") && !x11_contains_ci(name_str, "stylus") {return x11_pen_empty_device()}
+	has_touch := false
+	for ci in 0 ..< int(dev.num_classes) {
+		cls := dev.classes[ci]
+		if cls == nil {continue}
+		if cls[0].type == 8 {has_touch = true; continue}
+		if cls[0].type != 2 {continue}
+		vc := (^XI_Valuator_Class_Info)(rawptr(cls))
+		if vc.label == 0 {continue}
+		atom_name := xlib.GetAtomName(p.display, vc.label)
+		if atom_name == nil {continue}
+		s := string(atom_name)
+		is_pressure := x11_contains_ci(s, "pressure")
+		is_tilt_x := x11_contains_ci(s, "tilt x")
+		is_tilt_y := x11_contains_ci(s, "tilt y")
+		is_rotation := x11_contains_ci(s, "rotation")
+		xlib.Free(rawptr(atom_name))
+		if is_pressure && res.pressure.axis < 0 {
+			res.pressure = {vc.number, vc.min, vc.max}
+		} else if is_tilt_x && res.tilt_x.axis < 0 {
+			res.tilt_x = {vc.number, vc.min, vc.max}
+		} else if is_tilt_y && res.tilt_y.axis < 0 {
+			res.tilt_y = {vc.number, vc.min, vc.max}
+		} else if is_rotation && res.rotation.axis < 0 {
+			res.rotation = {vc.number, vc.min, vc.max}
+		}
+	}
+	if has_touch || res.pressure.axis < 0 {return x11_pen_empty_device()}
+	res.is_pen = true
+	res.alloc_id = x11_pen_alloc_id(name_str)
+	return res
+}
+
+@(private = "file")
+x11_pen_refresh_all :: proc() {
+	p := &info.platform
+	if p.display == nil || !p.xi_available {return}
+	if p.pen_devices != nil {delete(p.pen_devices)}
+	p.pen_devices = make(map[i32]X11_Pen_Device)
+	n: i32
+	devs := QueryDevice(p.display, xlib.XIAllDevices, &n)
+	if devs == nil {return}
+	defer FreeDeviceInfo(devs)
+	for i in 0 ..< int(n) {
+		d := x11_pen_classify(&devs[i])
+		if p.pen_devices != nil {p.pen_devices[devs[i].deviceid] = d}
+	}
+}
+
+@(private = "file")
+x11_pen_device :: proc(sourceid: i32) -> X11_Pen_Device {
+	p := &info.platform
+	res := x11_pen_empty_device()
+	if sourceid == 0 {return res}
+	if p.pen_devices != nil {
+		if d, ok := p.pen_devices[sourceid]; ok {return d}
+	}
+	found := false
+	if p.display != nil && p.xi_available {
+		n: i32
+		devs := QueryDevice(p.display, sourceid, &n)
+		if devs != nil {
+			defer FreeDeviceInfo(devs)
+			for i in 0 ..< int(n) {
+				if devs[i].deviceid == sourceid {
+					res = x11_pen_classify(&devs[i])
+					found = true
+					break
+				}
+			}
+		}
+	}
+	if found && p.pen_devices != nil {p.pen_devices[sourceid] = res}
+	return res
+}
+
+@(private = "file")
+x11_pen_find :: proc(id: u32) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.pens) {
+		if p.pens[i].id == id {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+x11_pen_axis_value :: proc(ev: ^XI_Device_Event, ax: X11_Pressure_Axis) -> (f64, bool) {
+	if ax.axis < 0 || ev.valuators.mask == nil || ev.valuators.values == nil {return 0, false}
+	idx := 0
+	for num in 0 ..< int(ev.valuators.mask_len) * 8 {
+		if !xlib.XIMaskIsSet(ev.valuators.mask, i32(num)) {continue}
+		if num == int(ax.axis) {return ev.valuators.values[idx], true}
+		idx += 1
+	}
+	return 0, false
+}
+
+@(private = "file")
+x11_pen_norm_tilt :: proc(v: f64, ax: X11_Pressure_Axis) -> f32 {
+	if ax.max > ax.min {
+		if abs(ax.min + 90) <= 1 && abs(ax.max - 90) <= 1 {return f32(clamp(v, -90, 90))}
+		return f32(clamp(-90 + (v - ax.min) / (ax.max - ax.min) * 180, -90, 90))
+	}
+	return f32(clamp(v, -90, 90))
+}
+
+@(private = "file")
+x11_pen_norm_rotation :: proc(v: f64, ax: X11_Pressure_Axis) -> f32 {
+	r: f64
+	if ax.max > ax.min && !(abs(ax.min) <= 1 && abs(ax.max - 360) <= 1) {
+		r = clamp((v - ax.min) / (ax.max - ax.min), 0, 1) * 360
+	} else {
+		r = clamp(v, 0, 360)
+	}
+	if r >= 360 {r -= 360}
+	return f32(r)
+}
+
+@(private = "file")
+x11_pen_values :: proc(ev: ^XI_Device_Event, dev: X11_Pen_Device, press_fallback: bool, prev: X11_Pen_Values) -> X11_Pen_Values {
+	v := prev
+	if pv, ok := x11_pen_axis_value(ev, dev.pressure); ok {
+		ax := dev.pressure
+		if ax.max > ax.min {
+			v.pressure = f32(clamp((pv - ax.min) / (ax.max - ax.min), 0, 1))
+		} else if pv <= 1 {
+			v.pressure = f32(clamp(pv, 0, 1))
+		} else {
+			v.pressure = f32(clamp(pv / 255, 0, 1))
+		}
+	} else if press_fallback {
+		v.pressure = 1
+	}
+	if tv, ok := x11_pen_axis_value(ev, dev.tilt_x); ok {v.tilt_x = x11_pen_norm_tilt(tv, dev.tilt_x)}
+	if tv, ok := x11_pen_axis_value(ev, dev.tilt_y); ok {v.tilt_y = x11_pen_norm_tilt(tv, dev.tilt_y)}
+	if rv, ok := x11_pen_axis_value(ev, dev.rotation); ok {v.rotation = x11_pen_norm_rotation(rv, dev.rotation)}
+	return v
+}
+
+@(private = "file")
+x11_pen_end_track :: proc(index: int) {
+	p := &info.platform
+	if index < 0 || index >= len(p.pens) {return}
+	t := p.pens[index]
+	ordered_remove(&p.pens, index)
+	if t.win == nil {return}
+	if t.down {
+		pen_callback(t.win, t.id, t.x, t.y, 0, t.tilt_x, t.tilt_y, t.rotation, t.tool, false, .Cancel)
+		if !x11_window_linked(t.win) {return}
+	}
+	pen_callback(t.win, t.id, t.x, t.y, 0, t.tilt_x, t.tilt_y, t.rotation, t.tool, false, .Proximity_Out)
+}
+
+@(private = "file")
+x11_cancel_pens :: proc(match_win: ^Window = nil, match_device: i32 = 0, use_device: bool = false) {
+	p := &info.platform
+	for {
+		found := -1
+		for i := len(p.pens) - 1; i >= 0; i -= 1 {
+			t := p.pens[i]
+			if match_win != nil && t.win != match_win {continue}
+			if use_device && t.sourceid != match_device && t.deviceid != match_device {continue}
+			found = i
+			break
+		}
+		if found < 0 {return}
+		x11_pen_end_track(found)
+	}
+}
+
+@(private = "file")
+x11_pen_event :: proc(ev: ^XI_Device_Event, win: ^Window, dev: X11_Pen_Device) {
+	p := &info.platform
+	tool: Pen_Tool = .Eraser if dev.eraser else .Pen
+	x := i32(ev.event_x)
+	y := i32(ev.event_y)
+	idx := x11_pen_find(dev.alloc_id)
+	if ev.evtype == .Leave {
+		if idx < 0 || p.pens[idx].win != win {return}
+		p.pens[idx].deviceid = ev.deviceid
+		p.pens[idx].sourceid = ev.sourceid
+		p.pens[idx].x, p.pens[idx].y = x, y
+		x11_pen_end_track(idx)
+		return
+	}
+	if ev.evtype == .Enter {
+		enter_ev := (^XI_Enter_Event)(rawptr(ev))
+		tip_down_enter := enter_ev.buttons.mask != nil && enter_ev.buttons.mask_len > 0 && xlib.XIMaskIsSet(enter_ev.buttons.mask, 0)
+		if idx >= 0 {
+			if p.pens[idx].win == win {
+				p.pens[idx].deviceid = ev.deviceid
+				p.pens[idx].sourceid = ev.sourceid
+				p.pens[idx].x, p.pens[idx].y = x, y
+				if tip_down_enter {p.pens[idx].down = true}
+				return
+			}
+			x11_pen_end_track(idx)
+			if p.windows[ev.event] != win {return}
+			idx = -1
+		}
+		enter_pressure: f32 = 1 if tip_down_enter else 0
+		if p.pens != nil {
+			append(&p.pens, X11_Pen_Track{deviceid = ev.deviceid, sourceid = ev.sourceid, id = dev.alloc_id, win = win, x = x, y = y, pressure = enter_pressure, tool = tool, down = tip_down_enter})
+		}
+		pen_callback(win, dev.alloc_id, x, y, enter_pressure, 0, 0, 0, tool, tip_down_enter, .Proximity_In)
+		return
+	}
+	is_tip_press := ev.evtype == .ButtonPress && ev.detail == 1
+	is_tip_release := ev.evtype == .ButtonRelease && ev.detail == 1
+	if (ev.evtype == .ButtonPress || ev.evtype == .ButtonRelease) && !is_tip_press && !is_tip_release {return}
+	if is_tip_release && (idx < 0 || !p.pens[idx].down) {return}
+	if idx >= 0 && p.pens[idx].win != win {
+		x11_pen_end_track(idx)
+		if p.windows[ev.event] != win {return}
+		idx = -1
+	}
+	press_fallback := is_tip_press && (idx < 0 || !p.pens[idx].down)
+	prev_vals: X11_Pen_Values
+	if idx >= 0 {
+		prev_vals = {pressure = p.pens[idx].pressure, tilt_x = p.pens[idx].tilt_x, tilt_y = p.pens[idx].tilt_y, rotation = p.pens[idx].rotation}
+	}
+	vals := x11_pen_values(ev, dev, press_fallback, prev_vals)
+	if idx < 0 {
+		if p.pens != nil {
+			append(&p.pens, X11_Pen_Track{deviceid = ev.deviceid, sourceid = ev.sourceid, id = dev.alloc_id, win = win, x = x, y = y, pressure = vals.pressure, tilt_x = vals.tilt_x, tilt_y = vals.tilt_y, rotation = vals.rotation, tool = tool})
+		}
+		pen_callback(win, dev.alloc_id, x, y, vals.pressure, vals.tilt_x, vals.tilt_y, vals.rotation, tool, false, .Proximity_In)
+		idx = x11_pen_find(dev.alloc_id)
+		if idx < 0 || p.pens[idx].win != win {return}
+	}
+	p.pens[idx].deviceid = ev.deviceid
+	p.pens[idx].sourceid = ev.sourceid
+	p.pens[idx].tool = tool
+	p.pens[idx].x, p.pens[idx].y = x, y
+	p.pens[idx].pressure = vals.pressure
+	p.pens[idx].tilt_x = vals.tilt_x
+	p.pens[idx].tilt_y = vals.tilt_y
+	p.pens[idx].rotation = vals.rotation
+	if ev.evtype == .Motion {
+		down := p.pens[idx].down
+		pen_callback(win, dev.alloc_id, x, y, vals.pressure, vals.tilt_x, vals.tilt_y, vals.rotation, tool, down, .Move)
+	} else if is_tip_press {
+		was_down := p.pens[idx].down
+		p.pens[idx].down = true
+		if was_down {
+			pen_callback(win, dev.alloc_id, x, y, vals.pressure, vals.tilt_x, vals.tilt_y, vals.rotation, tool, true, .Move)
+		} else {
+			pen_callback(win, dev.alloc_id, x, y, vals.pressure, vals.tilt_x, vals.tilt_y, vals.rotation, tool, true, .Down)
+		}
+	} else if is_tip_release {
+		p.pens[idx].down = false
+		p.pens[idx].pressure = 0
+		pen_callback(win, dev.alloc_id, x, y, 0, vals.tilt_x, vals.tilt_y, vals.rotation, tool, false, .Up)
+	}
+}
+
+@(private = "file")
+x11_update_mods_xi :: proc(win: ^Window, mods: XI_Modifier_State) {
+	m := mods.effective
+	win.internal.mod = {}
+	if (m & (1 << 0)) != 0 {win.internal.mod += {.Shift}}
+	if (m & (1 << 2)) != 0 {win.internal.mod += {.Control}}
+	if (m & (1 << 3)) != 0 {win.internal.mod += {.Alt}}
+	if (m & (1 << 4)) != 0 {win.internal.mod += {.NumLock}}
+	if (m & (1 << 1)) != 0 {win.internal.mod += {.CapsLock}}
+	if (m & (1 << 6)) != 0 {win.internal.mod += {.Super}}
+	if (m & (1 << 7)) != 0 {win.internal.mod += {.ScrollLock}}
+}
+
+@(private = "file")
+x11_xi_mouse_event :: proc(win: ^Window, ev: ^XI_Device_Event) {
+	x := i32(ev.event_x)
+	y := i32(ev.event_y)
+	#partial switch ev.evtype {
+	case .Motion:
+		x11_update_mods_xi(win, ev.mods)
+		mouse_motion_callback(win, x, y)
+	case .Enter:
+		mouse_notify_callback(win, x, y, true)
+	case .Leave:
+		mouse_notify_callback(win, win.internal.last_mouse_x, win.internal.last_mouse_y, false)
+	case .ButtonPress, .ButtonRelease:
+		pressed := ev.evtype == .ButtonPress
+		detail := ev.detail
+		if detail >= 4 && detail <= 7 {
+			if !pressed {return}
+			scroll_x, scroll_y: f32
+			switch detail {
+			case 4:
+				scroll_y = 1
+			case 5:
+				scroll_y = -1
+			case 6:
+				scroll_x = 1
+			case 7:
+				scroll_x = -1
+			case:
+			}
+			x11_update_mods_xi(win, ev.mods)
+			mouse_scroll_callback(win, scroll_x, scroll_y)
+			return
+		}
+		value: Mouse_Button
+		switch detail {
+		case 1:
+			value = .Left
+		case 2:
+			value = .Middle
+		case 3:
+			value = .Right
+		case:
+			value = Mouse_Button(detail - 5) if detail >= 8 && detail - 5 < i32(Mouse_Button.Count) else .Count
+		}
+		if int(value) >= int(Mouse_Button.Count) {return}
+		x11_update_mods_xi(win, ev.mods)
+		mouse_button_callback(win, value, pressed)
+	case:
+	}
+}
+
+@(private = "file")
+x11_handle_pen :: proc(ev: ^XI_Device_Event) {
+	p := &info.platform
+	win := p.windows[ev.event]
+	if win == nil || ev.sourceid == 0 {return}
+	dev := x11_pen_device(ev.sourceid)
+	if dev.is_pen {
+		x11_pen_event(ev, win, dev)
+		if p.windows[ev.event] != win {return}
+	}
+	x11_xi_mouse_event(win, ev)
+}
+
+@(private = "file")
+x11_select_pen :: proc(win: ^Window) {
+	p := &info.platform
+	if !p.xi_available || p.display == nil || win.src.window == 0 {return}
+	mask: [(i32(xlib.XIEventType.Leave) / 8) + 1]u8
+	xlib.XISetMask(&mask[0], .Motion)
+	xlib.XISetMask(&mask[0], .ButtonPress)
+	xlib.XISetMask(&mask[0], .ButtonRelease)
+	xlib.XISetMask(&mask[0], .Enter)
+	xlib.XISetMask(&mask[0], .Leave)
+	em := xlib.XIEventMask{deviceid = xlib.XIAllMasterDevices, mask_len = i32(len(mask)), mask = &mask[0]}
+	if xlib.XISelectEvents(p.display, win.src.window, &em, 1) != 0 {
+		debug_report(.Warning, .Platform, "XISelectEvents for pen events failed")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -922,6 +1410,7 @@ x11_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^W
 
 	xlib.SelectInput(d, win.src.window, swa.event_mask)
 	x11_select_touch(win)
+	x11_select_pen(win)
 	if ADVANCED_SMOOTH_RESIZE {
 		protocols := [3]xlib.Atom{p.atoms.net_wm_sync_request, p.atoms.wm_delete_window, p.atoms.net_wm_ping}
 		xlib.SetWMProtocols(d, win.src.window, &protocols[0], 3)
@@ -995,6 +1484,7 @@ x11_window_close :: proc(win: ^Window) {
 		x11_send_xdnd_finished_ids(drag_src, xid, drag_ver, false)
 	}
 	x11_cancel_touches(match_win = win)
+	x11_cancel_pens(match_win = win)
 	if ctx != nil {x11_release_ctx(ctx, win)}
 	if p.display == nil {
 		if visual != nil {
@@ -1858,6 +2348,8 @@ handle_event :: proc() {
 					}
 				case .TouchBegin, .TouchUpdate, .TouchEnd:
 					x11_handle_touch((^XI_Device_Event)(cookie.data))
+				case .Motion, .ButtonPress, .ButtonRelease, .Enter, .Leave:
+					x11_handle_pen((^XI_Device_Event)(cookie.data))
 				case .HierarchyChanged:
 					x11_handle_hierarchy((^XI_Hierarchy_Event)(cookie.data))
 				case:
@@ -2120,6 +2612,7 @@ handle_event :: proc() {
 			x11_send_xdnd_finished_ids(drag_src, drag_tgt, drag_ver, false)
 		}
 		x11_cancel_touches(match_win = win)
+		x11_cancel_pens(match_win = win)
 		if x11_window_linked(win) {
 			window_close_callback(win)
 			if x11_window_linked(win) {

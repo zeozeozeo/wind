@@ -112,6 +112,7 @@ Platform_Info :: struct {
 	dnd_cur:            ^Drop_Data,
 	primary:            ^Monitor_Node,
 	next_touch_id:      u32,
+	next_pen_id:        u32,
 }
 
 Window_Src :: struct {
@@ -123,12 +124,23 @@ Window_Src :: struct {
 	x, y, w, h:    i32,
 	metal_layer:   ^MetalLayer,
 	touches:       [dynamic]Mac_Touch_Track,
+	pens:          [dynamic]Mac_Pen_Track,
 }
 
 Mac_Touch_Track :: struct {
 	id:       u32,
 	identity: objc.id,
 	x, y:     i32,
+}
+
+Mac_Pen_Track :: struct {
+	id:       u32,
+	device:   u64,
+	unique:   u64,
+	x, y:     i32,
+	pressure: f32,
+	down:     bool,
+	tool:     Pen_Tool,
 }
 
 Native_Image :: struct {
@@ -187,6 +199,12 @@ NS_TOUCH_PHASE_CANCELLED :: objc.UInteger(1 << 4)
 
 @(private = "file")
 NS_TOUCH_TYPE_MASK_INDIRECT :: objc.UInteger(1 << 1)
+
+// NX_SUBTYPE_TABLET_POINT / NX_TABLET_BUTTON_PENTIPMASK (IOLLEvent.h).
+@(private = "file")
+NS_TABLET_POINT_SUBTYPE :: i16(1)
+@(private = "file")
+NS_PEN_TIP_MASK :: objc.UInteger(1 << 0)
 
 GL_Context_Kind :: enum u8 {
 	OpenGL,
@@ -439,6 +457,8 @@ register_view_class :: proc() -> objc.Class {
 	add_method(cls, "touchesMovedWithEvent:", view_touches_moved, "v@:@")
 	add_method(cls, "touchesEndedWithEvent:", view_touches_ended, "v@:@")
 	add_method(cls, "touchesCancelledWithEvent:", view_touches_cancelled, "v@:@")
+	add_method(cls, "tabletPoint:", view_tablet_point, "v@:@")
+	add_method(cls, "tabletProximity:", view_tablet_proximity, "v@:@")
 	add_method(cls, "keyDown:", view_key_down, "v@:@")
 	add_method(cls, "keyUp:", view_key_up, "v@:@")
 	add_method(cls, "flagsChanged:", view_flags_changed, "v@:@")
@@ -698,8 +718,11 @@ platform_window_close :: proc(win: ^Window) {
 	win.src.metal_layer = nil
 	tracks := win.src.touches
 	win.src.touches = nil
+	pen_tracks := win.src.pens
+	win.src.pens = nil
 
 	mac_touch_cancel_tracks(win, tracks)
+	mac_pen_cancel_tracks(win, pen_tracks)
 
 	alive := mac_window_alive(win)
 	if gl_context != nil {
@@ -1245,6 +1268,7 @@ view_mouse_down :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	if win == nil {return}
 	button := ns_send(objc.UInteger, (^objc.Event)(event), "buttonNumber")
 	mouse_button_callback(win, mouse_button_from_number(uint(button)), true)
+	if mac_window_alive(win) {mac_handle_pen(win, event, .Down, true)}
 }
 
 view_mouse_up :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
@@ -1254,6 +1278,7 @@ view_mouse_up :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	if win == nil {return}
 	button := ns_send(objc.UInteger, (^objc.Event)(event), "buttonNumber")
 	mouse_button_callback(win, mouse_button_from_number(uint(button)), false)
+	if mac_window_alive(win) {mac_handle_pen(win, event, .Up, true)}
 }
 
 view_mouse_moved :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
@@ -1266,6 +1291,7 @@ view_mouse_moved :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
 	dy := ns_send(objc.Float, (^objc.Event)(event), "deltaY")
 	mouse_motion_callback(win, i32(p.x), i32(f64(win.h) - f64(p.y)))
 	raw_motion_callback(win, f32(dx), f32(dy))
+	if mac_window_alive(win) {mac_handle_pen(win, event, .Move, true)}
 }
 
 view_scroll_wheel :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
@@ -1522,6 +1548,158 @@ view_touches_cancelled :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id
 	context = runtime.default_context()
 	_ = cmd
 	mac_handle_touches(self, event, NS_TOUCH_PHASE_CANCELLED, .Cancel)
+}
+
+// ---------------------------------------------------------------------------
+// Tablet pen (mouse events with NSTabletPointEventSubtype + tabletPoint:/tabletProximity:)
+// ---------------------------------------------------------------------------
+
+@(private = "file")
+mac_pen_find :: proc(win: ^Window, device: u64) -> int {
+	for t, i in win.src.pens {
+		if t.device == device {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+mac_pen_alloc_id :: proc() -> u32 {
+	p := &info.platform
+	id := p.next_pen_id
+	if id == 0 {id = 1}
+	p.next_pen_id = id + 1
+	if p.next_pen_id == 0 {p.next_pen_id = 1}
+	return id
+}
+
+@(private = "file")
+mac_pen_cancel_tracks :: proc(win: ^Window, tracks: [dynamic]Mac_Pen_Track) {
+	for t in tracks {
+		if t.down {
+			pen_callback(win, t.id, t.x, t.y, 0, 0, 0, 0, t.tool, false, .Cancel)
+			if !mac_window_alive(win) {
+				delete(tracks)
+				return
+			}
+		}
+		pen_callback(win, t.id, t.x, t.y, 0, 0, 0, 0, t.tool, false, .Proximity_Out)
+		if !mac_window_alive(win) {
+			delete(tracks)
+			return
+		}
+	}
+	if tracks != nil {delete(tracks)}
+}
+
+@(private = "file")
+mac_handle_pen :: proc(win: ^Window, event: objc.id, kind: Pen_Action, check_subtype: bool) {
+	if win == nil || event == nil {return}
+	ev := (^objc.Event)(event)
+	if check_subtype && ns_send(i16, ev, "subtype") != NS_TABLET_POINT_SUBTYPE {return}
+
+	device := u64(ns_send(objc.UInteger, ev, "deviceID"))
+	p := ns_send(objc.Point, ev, "locationInWindow")
+	x := i32(p.x)
+	y := i32(f64(win.h) - f64(p.y))
+	pressure := clamp(ns_send(f32, ev, "pressure"), 0, 1)
+	contact := (ns_send(objc.UInteger, ev, "buttonMask") & NS_PEN_TIP_MASK) != 0 || pressure > 0
+	tilt := ns_send(objc.Point, ev, "tilt")
+	tilt_x := clamp(f32(tilt.x) * 90, -90, 90)
+	tilt_y := clamp(f32(tilt.y) * -90, -90, 90) // Linear tangent->degrees
+	rotation := ns_send(f32, ev, "rotation")
+
+	idx := mac_pen_find(win, device)
+	if idx < 0 {
+		if win.src.window == nil {return}
+		append(
+			&win.src.pens,
+			Mac_Pen_Track{id = mac_pen_alloc_id(), device = device, x = x, y = y, tool = .Pen},
+		)
+		id := win.src.pens[len(win.src.pens) - 1].id
+		pen_callback(win, id, x, y, 0, tilt_x, tilt_y, rotation, .Pen, false, .Proximity_In)
+		if !mac_window_alive(win) {return}
+		idx = mac_pen_find(win, device)
+		if idx < 0 {return}
+	}
+
+	t := &win.src.pens[idx]
+	new_down := contact
+	act: Pen_Action
+	switch {
+	case kind == .Up && (t.down || contact):
+		act = .Up
+		new_down = false
+	case kind == .Up:
+		t.x, t.y, t.pressure = x, y, pressure
+		return
+	case !t.down && contact:
+		act = .Down
+	case t.down && !contact:
+		act = .Up
+	case:
+		act = .Move
+	}
+	t.x, t.y, t.pressure, t.down = x, y, pressure, new_down
+	pen_callback(win, t.id, x, y, act == .Up ? 0 : pressure, tilt_x, tilt_y, rotation, t.tool, new_down, act)
+}
+
+view_tablet_point :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	win := get_window_ivar(self)
+	if win == nil {return}
+	if mac_window_alive(win) {mac_handle_pen(win, event, .Move, false)}
+}
+
+view_tablet_proximity :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {
+	context = runtime.default_context()
+	_ = cmd
+	win := get_window_ivar(self)
+	if win == nil || event == nil {return}
+	ev := (^objc.Event)(event)
+	device := u64(ns_send(objc.UInteger, ev, "deviceID"))
+	unique := ns_send(u64, ev, "uniqueID")
+	tool: Pen_Tool
+	switch ns_send(objc.UInteger, ev, "pointingDeviceType") {
+	case 3:
+		tool = .Eraser
+	case 2:
+		tool = .Mouse
+	case:
+		tool = .Pen
+	}
+	p := ns_send(objc.Point, ev, "locationInWindow")
+	x := i32(p.x)
+	y := i32(f64(win.h) - f64(p.y))
+	idx := mac_pen_find(win, device)
+	if ns_send(objc.BOOL, ev, "isEnteringProximity") {
+		if idx < 0 {
+			if win.src.window == nil {return}
+			append(
+				&win.src.pens,
+				Mac_Pen_Track {
+					id = mac_pen_alloc_id(),
+					device = device,
+					unique = unique,
+					x = x,
+					y = y,
+					tool = tool,
+				},
+			)
+			id := win.src.pens[len(win.src.pens) - 1].id
+			pen_callback(win, id, x, y, 0, 0, 0, 0, tool, false, .Proximity_In)
+			return
+		}
+		win.src.pens[idx].tool = tool
+		win.src.pens[idx].unique = unique
+		return
+	}
+	if idx < 0 {return}
+	t := win.src.pens[idx]
+	ordered_remove(&win.src.pens, idx)
+	if t.down {pen_callback(win, t.id, x, y, 0, 0, 0, 0, t.tool, false, .Cancel)}
+	if !mac_window_alive(win) {return}
+	pen_callback(win, t.id, x, y, 0, 0, 0, 0, t.tool, false, .Proximity_Out)
 }
 
 view_key_down :: proc "c" (self: objc.id, cmd: objc.SEL, event: objc.id) {

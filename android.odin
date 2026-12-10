@@ -6,6 +6,7 @@ package wind
 import "base:runtime"
 import "core:dynlib"
 import "core:fmt"
+import "core:math"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -182,6 +183,7 @@ foreign android {
 	AMotionEvent_getHistoricalX :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
 	AMotionEvent_getHistoricalY :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
 	AMotionEvent_getHistoricalPressure :: proc(e: ^AInput_Event, index, history: uint) -> f32 ---
+	AMotionEvent_getHistoricalAxisValue :: proc(e: ^AInput_Event, axis: i32, index, history: uint) -> f32 ---
 	AConfiguration_getDensity :: proc(c: ^AConfiguration) -> i32 ---
 	AConfiguration_getScreenWidthDp :: proc(c: ^AConfiguration) -> i32 ---
 	AConfiguration_getScreenHeightDp :: proc(c: ^AConfiguration) -> i32 ---
@@ -407,6 +409,8 @@ AINPUT_SOURCE_TOUCHSCREEN :: 0x0000_1002
 AINPUT_SOURCE_MOUSE :: 0x0000_2002
 @(private = "file")
 AINPUT_SOURCE_STYLUS :: 0x0000_4002
+@(private = "file")
+AINPUT_SOURCE_BLUETOOTH_STYLUS :: 0x0000_c002
 
 @(private = "file")
 AMOTION_EVENT_AXIS_HSCROLL :: 0x0a
@@ -416,6 +420,12 @@ AMOTION_EVENT_AXIS_VSCROLL :: 0x0b
 AMOTION_EVENT_AXIS_X :: 0
 @(private = "file")
 AMOTION_EVENT_AXIS_Y :: 1
+@(private = "file")
+AMOTION_EVENT_AXIS_PRESSURE :: 2
+@(private = "file")
+AMOTION_EVENT_AXIS_ORIENTATION :: 8
+@(private = "file")
+AMOTION_EVENT_AXIS_TILT :: 25
 @(private = "file")
 AMOTION_EVENT_AXIS_Z :: 11
 @(private = "file")
@@ -680,6 +690,16 @@ android_stop_requested: bool
 android_close_sent: bool
 @(private = "file")
 android_primary_touch: i32 = -1
+@(private = "file")
+Android_Pen_Track :: struct {
+	id:                 i32,
+	x, y:               i32,
+	tilt_x, tilt_y:     f32,
+	tool:               Pen_Tool,
+	down, valid:        bool,
+}
+@(private = "file")
+android_pen_tracks: [8]Android_Pen_Track
 @(private = "file")
 android_last_density: i32
 @(private = "file")
@@ -1130,6 +1150,7 @@ platform_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	}
 	android_close_sent = false
 	android_primary_touch = -1
+	android_pen_tracks = {}
 	android_last_density =
 		android_app.config != nil ? AConfiguration_getDensity(android_app.config) : 0
 	android_mouse_valid = false
@@ -1209,6 +1230,7 @@ platform_deinit :: proc() {
 	android_app = nil
 	android_close_sent = false
 	android_primary_touch = -1
+	android_pen_tracks = {}
 	android_last_density = 0
 	android_mouse_valid = false
 	android_mouse_button_state = 0
@@ -1254,6 +1276,7 @@ android_on_app_cmd :: proc "c" (app: ^Android_App, cmd: i32) {
 		android_poll_monitors_impl()
 
 	case APP_CMD_TERM_WINDOW:
+		if win != nil {android_pen_cancel_all(win)}
 		if android_vulkan_surface != 0 {
 			if win != nil && win.src.window != nil {ANativeWindow_release(win.src.window)}
 			android_vulkan_surface = {}
@@ -1444,6 +1467,7 @@ platform_window_close :: proc(win: ^Window) {
 	}
 	win.src.window = nil
 	if android_win == win {
+		android_pen_cancel_all(win)
 		android_win = nil
 		android_window = nil
 		android_close_sent = false
@@ -1887,6 +1911,7 @@ android_release_pointer_state :: proc(win: ^Window) {
 		)
 		android_primary_touch = -1
 	}
+	android_pen_cancel_all(win)
 	if android_mouse_button_state != 0 {android_update_mouse_buttons(win, 0)}
 	if win.internal.mouse_inside {
 		mouse_notify_callback(win, win.internal.last_mouse_x, win.internal.last_mouse_y, false)
@@ -1904,9 +1929,10 @@ Android_Key_Event_Norm :: struct {
 
 @(private = "file")
 Android_Motion_Pointer_Norm :: struct {
-	id, tool_type: i32,
-	x, y:          f32, // physical pixels
-	pressure:      f32,
+	id, tool_type:       i32,
+	x, y:                f32, // physical pixels
+	pressure:            f32,
+	tilt, orientation:   f32, // radians, AXIS_TILT / AXIS_ORIENTATION
 }
 
 @(private = "file")
@@ -1957,10 +1983,19 @@ android_norm_from_motion_event :: proc(
 			p.x = AMotionEvent_getHistoricalX(event, ui, hu)
 			p.y = AMotionEvent_getHistoricalY(event, ui, hu)
 			p.pressure = AMotionEvent_getHistoricalPressure(event, ui, hu)
+			p.tilt = AMotionEvent_getHistoricalAxisValue(event, AMOTION_EVENT_AXIS_TILT, ui, hu)
+			p.orientation = AMotionEvent_getHistoricalAxisValue(
+				event,
+				AMOTION_EVENT_AXIS_ORIENTATION,
+				ui,
+				hu,
+			)
 		} else {
 			p.x = AMotionEvent_getX(event, ui)
 			p.y = AMotionEvent_getY(event, ui)
 			p.pressure = AMotionEvent_getPressure(event, ui)
+			p.tilt = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_TILT, ui)
+			p.orientation = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_ORIENTATION, ui)
 		}
 	}
 	for axis_id in ([?]i32 {
@@ -1976,7 +2011,7 @@ android_norm_from_motion_event :: proc(
 			AMOTION_EVENT_AXIS_RTRIGGER,
 			AMOTION_EVENT_AXIS_HSCROLL,
 			AMOTION_EVENT_AXIS_VSCROLL,
-			2, // AMOTION_EVENT_AXIS_PRESSURE
+			AMOTION_EVENT_AXIS_PRESSURE,
 		}) {
 		n.axes[axis_id] = AMotionEvent_getAxisValue(event, axis_id, 0)
 	}
@@ -2072,14 +2107,28 @@ when WIND_GAME_ACTIVITY {
 				)
 				p.pressure = GameActivityMotionEvent_getHistoricalAxisValue(
 					me,
-					2, // AMOTION_EVENT_AXIS_PRESSURE
+					AMOTION_EVENT_AXIS_PRESSURE,
+					i32(i),
+					i32(history),
+				)
+				p.tilt = GameActivityMotionEvent_getHistoricalAxisValue(
+					me,
+					AMOTION_EVENT_AXIS_TILT,
+					i32(i),
+					i32(history),
+				)
+				p.orientation = GameActivityMotionEvent_getHistoricalAxisValue(
+					me,
+					AMOTION_EVENT_AXIS_ORIENTATION,
 					i32(i),
 					i32(history),
 				)
 			} else {
 				p.x = src.axis_values[AMOTION_EVENT_AXIS_X]
 				p.y = src.axis_values[AMOTION_EVENT_AXIS_Y]
-				p.pressure = src.axis_values[2]
+				p.pressure = src.axis_values[AMOTION_EVENT_AXIS_PRESSURE]
+				p.tilt = src.axis_values[AMOTION_EVENT_AXIS_TILT]
+				p.orientation = src.axis_values[AMOTION_EVENT_AXIS_ORIENTATION]
 			}
 		}
 		if count > 0 {
@@ -2166,10 +2215,17 @@ android_handle_motion :: proc(win: ^Window, event: Android_Motion_Event_Norm) ->
 	source := event.source
 	if win != nil {win.internal.mod = android_modifiers(event.meta_state)}
 
-	if source == AINPUT_SOURCE_TOUCHSCREEN {
-		return android_handle_touch(win, event, action, index)
+	if source == AINPUT_SOURCE_STYLUS || source == AINPUT_SOURCE_BLUETOOTH_STYLUS {
+		return android_handle_pen(win, event, action, index)
 	}
-	if source == AINPUT_SOURCE_STYLUS {
+	if source == AINPUT_SOURCE_TOUCHSCREEN {
+		has_pen := false
+		for i in 0 ..< event.pointer_count {
+			if android_is_pen_tool(event.pointers[i].tool_type) {has_pen = true; break}
+		}
+		if has_pen {
+			android_handle_pen(win, event, action, index)
+		}
 		return android_handle_touch(win, event, action, index)
 	}
 	if source & AINPUT_SOURCE_CLASS_MASK == AINPUT_SOURCE_CLASS_POINTER {
@@ -2222,8 +2278,13 @@ android_handle_mouse :: proc(
 
 @(private = "file")
 android_pointer_pressure :: proc(p: ^Android_Motion_Pointer_Norm) -> f32 {
-	if p.tool_type == AMOTION_EVENT_TOOL_TYPE_ERASER {return 0}
 	return p.pressure
+}
+
+@(private = "file")
+android_is_pen_tool :: proc(tool_type: i32) -> bool {
+	return tool_type == AMOTION_EVENT_TOOL_TYPE_STYLUS ||
+		tool_type == AMOTION_EVENT_TOOL_TYPE_ERASER
 }
 
 @(private = "file")
@@ -2269,22 +2330,25 @@ android_handle_touch :: proc(
 	     AMOTION_EVENT_ACTION_HOVER_MOVE,
 	     AMOTION_EVENT_ACTION_HOVER_EXIT:
 		if count <= 0 {return 1}
-		x := android_px_to_logical(ev.pointers[0].x)
-		y := android_px_to_logical(ev.pointers[0].y)
-		android_update_mouse_pos(win, x, y)
-		switch action {
-		case AMOTION_EVENT_ACTION_HOVER_ENTER:
-			mouse_notify_callback(win, x, y, true)
-		case AMOTION_EVENT_ACTION_HOVER_EXIT:
-			mouse_notify_callback(win, x, y, false)
-		case:
-			if !win.internal.mouse_inside {mouse_notify_callback(win, x, y, true)}
-			mouse_motion_callback(win, x, y)
+		if !android_is_pen_tool(ev.pointers[0].tool_type) {
+			x := android_px_to_logical(ev.pointers[0].x)
+			y := android_px_to_logical(ev.pointers[0].y)
+			android_update_mouse_pos(win, x, y)
+			switch action {
+			case AMOTION_EVENT_ACTION_HOVER_ENTER:
+				mouse_notify_callback(win, x, y, true)
+			case AMOTION_EVENT_ACTION_HOVER_EXIT:
+				mouse_notify_callback(win, x, y, false)
+			case:
+				if !win.internal.mouse_inside {mouse_notify_callback(win, x, y, true)}
+				mouse_motion_callback(win, x, y)
+			}
 		}
 	case AMOTION_EVENT_ACTION_DOWN, AMOTION_EVENT_ACTION_POINTER_DOWN:
 		for i in 0 ..< count {
 			if i32(i) != index {continue}
 			p := &ev.pointers[i]
+			if android_is_pen_tool(p.tool_type) {continue}
 			android_touch_emit(
 				win,
 				u32(p.id),
@@ -2297,6 +2361,7 @@ android_handle_touch :: proc(
 	case AMOTION_EVENT_ACTION_MOVE:
 		for i in 0 ..< count {
 			p := &ev.pointers[i]
+			if android_is_pen_tool(p.tool_type) {continue}
 			android_touch_emit(
 				win,
 				u32(p.id),
@@ -2310,6 +2375,7 @@ android_handle_touch :: proc(
 		for i in 0 ..< count {
 			if i32(i) != index {continue}
 			p := &ev.pointers[i]
+			if android_is_pen_tool(p.tool_type) {continue}
 			android_touch_emit(
 				win,
 				u32(p.id),
@@ -2323,6 +2389,7 @@ android_handle_touch :: proc(
 	case AMOTION_EVENT_ACTION_CANCEL:
 		for i in 0 ..< count {
 			p := &ev.pointers[i]
+			if android_is_pen_tool(p.tool_type) {continue}
 			android_touch_emit(
 				win,
 				u32(p.id),
@@ -2332,6 +2399,207 @@ android_handle_touch :: proc(
 				.Cancel,
 			)
 		}
+	}
+	return 1
+}
+
+@(private = "file")
+android_pen_tool :: proc(tool_type: i32, source: i32) -> (Pen_Tool, bool) {
+	if tool_type == AMOTION_EVENT_TOOL_TYPE_ERASER {return .Eraser, true}
+	if tool_type == AMOTION_EVENT_TOOL_TYPE_STYLUS {return .Pen, true}
+	if source == AINPUT_SOURCE_STYLUS || source == AINPUT_SOURCE_BLUETOOTH_STYLUS {
+		return .Pen, true
+	}
+	return .Pen, false
+}
+
+@(private = "file")
+android_pen_find :: proc(id: i32) -> ^Android_Pen_Track {
+	for i in 0 ..< len(android_pen_tracks) {
+		t := &android_pen_tracks[i]
+		if t.valid && t.id == id {return t}
+	}
+	return nil
+}
+
+@(private = "file")
+android_pen_ensure :: proc(
+	win: ^Window,
+	id: i32,
+	tool: Pen_Tool,
+	x, y: i32,
+	tilt_x, tilt_y: f32,
+	down: bool,
+) -> ^Android_Pen_Track {
+	if t := android_pen_find(id); t != nil {
+		t.tool = tool
+		t.x = x
+		t.y = y
+		t.tilt_x = tilt_x
+		t.tilt_y = tilt_y
+		t.down = down
+		return t
+	}
+	slot: ^Android_Pen_Track
+	evicting := false
+	for i in 0 ..< len(android_pen_tracks) {
+		t := &android_pen_tracks[i]
+		if !t.valid {
+			slot = t
+			evicting = false
+			break
+		}
+		if slot == nil && !t.down {slot = t; evicting = true}
+	}
+	if slot != nil {
+		if evicting {
+			evicted := slot^
+			slot^ = {}
+			android_pen_emit(win, u32(evicted.id), evicted.x, evicted.y, 0, evicted.tilt_x, evicted.tilt_y, evicted.tool, false, .Proximity_Out)
+		}
+		slot^ = {
+			id = id,
+			x = x,
+			y = y,
+			tilt_x = tilt_x,
+			tilt_y = tilt_y,
+			tool = tool,
+			down = down,
+			valid = true,
+		}
+		return slot
+	}
+	return nil
+}
+
+@(private = "file")
+android_pen_remove :: proc(id: i32) {
+	if t := android_pen_find(id); t != nil {t^ = {}}
+}
+
+@(private = "file")
+android_pen_emit :: proc(
+	win: ^Window,
+	id: u32,
+	x, y: i32,
+	pressure: f32,
+	tilt_x, tilt_y: f32,
+	tool: Pen_Tool,
+	down: bool,
+	act: Pen_Action,
+) {
+	pen_callback(win, id, x, y, pressure, tilt_x, tilt_y, 0, tool, down, act)
+}
+
+@(private = "file")
+android_pen_cancel_all :: proc(win: ^Window) {
+	tracks := android_pen_tracks
+	android_pen_tracks = {}
+	if win == nil {return}
+	for t in tracks {
+		if !t.valid {continue}
+		if t.down {
+			android_pen_emit(win, u32(t.id), t.x, t.y, 0, t.tilt_x, t.tilt_y, t.tool, false, .Cancel)
+			if android_win != win {break}
+		}
+		android_pen_emit(win, u32(t.id), t.x, t.y, 0, t.tilt_x, t.tilt_y, t.tool, false, .Proximity_Out)
+		if android_win != win {break}
+	}
+}
+
+@(private = "file")
+android_pen_pointer :: proc(
+	win: ^Window,
+	source: i32,
+	button_state: i32,
+	p: ^Android_Motion_Pointer_Norm,
+	pointer_index: i32,
+	action: i32,
+	index: i32,
+) {
+	tool, is_pen := android_pen_tool(p.tool_type, source)
+	if !is_pen {return}
+	x := android_px_to_logical(p.x)
+	y := android_px_to_logical(p.y)
+	pressure := clamp(p.pressure, f32(0), f32(1))
+	// AXIS_ORIENTATION is pointing direction (top->tip): 0=up, +PI/2=right
+	tilt_mag := clamp(math.to_degrees(p.tilt), f32(0), f32(90))
+	tilt_x := -tilt_mag * math.sin(p.orientation)
+	tilt_y := tilt_mag * math.cos(p.orientation)
+	track := android_pen_find(p.id)
+	was_down := track != nil && track.down
+	switch action {
+	case AMOTION_EVENT_ACTION_HOVER_ENTER:
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		} else {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, was_down)
+		}
+	case AMOTION_EVENT_ACTION_HOVER_MOVE:
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		} else {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, was_down)
+		}
+		android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, was_down, .Move)
+	case AMOTION_EVENT_ACTION_DOWN, AMOTION_EVENT_ACTION_POINTER_DOWN:
+		if pointer_index != index {return}
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		}
+		android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, true)
+		android_pen_emit(win, u32(p.id), x, y, pressure, tilt_x, tilt_y, tool, true, .Down)
+	case AMOTION_EVENT_ACTION_MOVE:
+		down := was_down || pressure > 0 ||
+			(button_state & AMOTION_EVENT_BUTTON_PRIMARY) != 0
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		}
+		android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, down)
+		android_pen_emit(win, u32(p.id), x, y, pressure, tilt_x, tilt_y, tool, down, .Move)
+	case AMOTION_EVENT_ACTION_UP, AMOTION_EVENT_ACTION_POINTER_UP:
+		if pointer_index != index {return}
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		} else {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+		}
+		android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Up)
+	case AMOTION_EVENT_ACTION_HOVER_EXIT:
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		}
+		android_pen_remove(p.id)
+		if was_down {android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Cancel)}
+		android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_Out)
+	case AMOTION_EVENT_ACTION_CANCEL:
+		if track == nil {
+			android_pen_ensure(win, p.id, tool, x, y, tilt_x, tilt_y, false)
+			android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_In)
+		}
+		android_pen_remove(p.id)
+		if was_down {android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Cancel)}
+		android_pen_emit(win, u32(p.id), x, y, 0, tilt_x, tilt_y, tool, false, .Proximity_Out)
+	case:
+	}
+}
+
+@(private = "file")
+android_handle_pen :: proc(
+	win: ^Window,
+	event: Android_Motion_Event_Norm,
+	action: i32,
+	index: i32,
+) -> i32 {
+	ev := event
+	for i in 0 ..< ev.pointer_count {
+		android_pen_pointer(win, ev.source, ev.button_state, &ev.pointers[i], i32(i), action, index)
 	}
 	return 1
 }

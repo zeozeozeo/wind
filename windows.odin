@@ -33,6 +33,18 @@ Touch_Track_Win :: struct {
 }
 
 @(private = "file")
+Pen_Track_Win :: struct {
+	id:       u32,
+	x, y:     i32,
+	pressure: f32,
+	tilt_x:   f32,
+	tilt_y:   f32,
+	rotation: f32,
+	tool:     Pen_Tool,
+	down:     bool,
+}
+
+@(private = "file")
 Saved_Display_Mode :: struct {
 	name: [win.CCHDEVICENAME]u16,
 	mode: win.DEVMODEW,
@@ -66,6 +78,7 @@ Platform_Info :: struct {
 	register_pointer_proc: RegisterPointerInputMessage_Proc,
 	unregister_pointer_proc: UnregisterPointerInputMessage_Proc,
 	get_pointer_touch_info_proc: GetPointerTouchInfo_Proc,
+	get_pointer_pen_info_proc: GetPointerPenInfo_Proc,
 	mouse_in_pointer_suppressed: bool,
 }
 
@@ -96,6 +109,8 @@ Window_Src :: struct {
 	opacity:        u8,
 	touches:        [dynamic]Touch_Track_Win,
 	touch_registered: bool,
+	pens:           [dynamic]Pen_Track_Win,
+	pen_registered: bool,
 	suppress_mouse_up: bool,
 	suppress_seen_down: bool,
 	opacity_set: bool,
@@ -196,14 +211,39 @@ POINTER_TOUCH_INFO :: struct {
 	pressure:     win.UINT,
 }
 
+PEN_FLAG_INVERTED :: 0x0000_0002
+PEN_FLAG_ERASER :: 0x0000_0004
+PEN_MASK_PRESSURE :: 0x0000_0001
+PEN_MASK_ROTATION :: 0x0000_0002
+PEN_MASK_TILT_X :: 0x0000_0004
+PEN_MASK_TILT_Y :: 0x0000_0008
+
+POINTER_PEN_INFO :: struct {
+	pointerInfo: POINTER_INFO,
+	penFlags:    win.UINT,
+	penMask:     win.UINT,
+	pressure:    win.UINT,
+	rotation:    win.UINT,
+	tiltX:       i32,
+	tiltY:       i32,
+}
+
 #assert(size_of(POINTER_INFO) == 96)
 #assert(size_of(POINTER_TOUCH_INFO) == 144)
 #assert(offset_of(POINTER_TOUCH_INFO, touchMask) == 100)
 #assert(offset_of(POINTER_TOUCH_INFO, pressure) == 140)
+#assert(size_of(POINTER_PEN_INFO) == 120)
+#assert(offset_of(POINTER_PEN_INFO, penFlags) == 96)
+#assert(offset_of(POINTER_PEN_INFO, penMask) == 100)
+#assert(offset_of(POINTER_PEN_INFO, pressure) == 104)
+#assert(offset_of(POINTER_PEN_INFO, rotation) == 108)
+#assert(offset_of(POINTER_PEN_INFO, tiltX) == 112)
+#assert(offset_of(POINTER_PEN_INFO, tiltY) == 116)
 
 RegisterPointerInputMessage_Proc :: proc "system" (hwnd: win.HWND, pointerType: win.POINTER_INPUT_TYPE) -> win.BOOL
 UnregisterPointerInputMessage_Proc :: proc "system" (hwnd: win.HWND, pointerType: win.POINTER_INPUT_TYPE) -> win.BOOL
 GetPointerTouchInfo_Proc :: proc "system" (pointerId: win.UINT, touchInfo: ^POINTER_TOUCH_INFO) -> win.BOOL
+GetPointerPenInfo_Proc :: proc "system" (pointerId: win.UINT, penInfo: ^POINTER_PEN_INFO) -> win.BOOL
 
 foreign import user32_extra "system:User32.lib"
 
@@ -509,6 +549,11 @@ setup_pointer_input :: proc() -> bool {
 	p.register_pointer_proc = (RegisterPointerInputMessage_Proc)(reg)
 	if unreg != nil {p.unregister_pointer_proc = (UnregisterPointerInputMessage_Proc)(unreg)}
 	p.get_pointer_touch_info_proc = (GetPointerTouchInfo_Proc)(info_proc)
+	if pen_proc := win.GetProcAddress(module, "GetPointerPenInfo"); pen_proc != nil {
+		p.get_pointer_pen_info_proc = (GetPointerPenInfo_Proc)(pen_proc)
+	} else {
+		debug_report(.Warning, .Platform, "Windows pen input unavailable; GetPointerPenInfo not found")
+	}
 	// EnableMouseInPointer gives no status; verify via IsMouseInPointerEnabled.
 	win.EnableMouseInPointer(win.FALSE)
 	if enabled_proc := win.GetProcAddress(module, "IsMouseInPointerEnabled");
@@ -649,6 +694,7 @@ platform_deinit :: proc() {
 	if p.windows != nil {
 		for _, w in p.windows {
 			if w.src.touches != nil {delete(w.src.touches); w.src.touches = nil}
+			if w.src.pens != nil {delete(w.src.pens); w.src.pens = nil}
 		}
 		delete(p.windows)
 		p.windows = nil
@@ -661,6 +707,7 @@ platform_deinit :: proc() {
 	p.register_pointer_proc = nil
 	p.unregister_pointer_proc = nil
 	p.get_pointer_touch_info_proc = nil
+	p.get_pointer_pen_info_proc = nil
 	poll_context_valid = false
 }
 
@@ -709,12 +756,18 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win_: ^Window)
 	win_.src.opacity = .Translucent in flags ? u8(128) : u8(255)
 	win_.src.touches = nil
 	win_.src.touch_registered = false
+	win_.src.pens = nil
+	win_.src.pen_registered = false
 
 	p.windows[hwnd] = win_
 
 	if p.register_pointer_proc != nil {
 		if p.register_pointer_proc(hwnd, .PT_TOUCH) != false {
 			win_.src.touch_registered = true
+		}
+		if p.get_pointer_pen_info_proc != nil &&
+		   p.register_pointer_proc(hwnd, .PT_PEN) != false {
+			win_.src.pen_registered = true
 		}
 	}
 
@@ -734,11 +787,17 @@ platform_create_window :: proc(name: string, flags: Window_Flags, win_: ^Window)
 platform_window_close :: proc(win_: ^Window) {
 	p := &info.platform
 	win_touch_cancel_all(win_)
+	win_pen_cancel_all(win_)
 	if win_.src.touch_registered && p.unregister_pointer_proc != nil {
 		_ = p.unregister_pointer_proc(win_.src.window, .PT_TOUCH)
 		win_.src.touch_registered = false
 	}
+	if win_.src.pen_registered && p.unregister_pointer_proc != nil {
+		_ = p.unregister_pointer_proc(win_.src.window, .PT_PEN)
+		win_.src.pen_registered = false
+	}
 	if win_.src.touches != nil {delete(win_.src.touches); win_.src.touches = nil}
+	if win_.src.pens != nil {delete(win_.src.pens); win_.src.pens = nil}
 	if win_.src.fullscreen_exclusive {
 		win_restore_exclusive_mode(win_)
 		win_.src.fullscreen_exclusive = false
@@ -1553,7 +1612,7 @@ win_touch_cancel_all :: proc(win_: ^Window) {
 
 @(private = "file")
 win_touch_end_maybe_clear_suppress :: proc(win_: ^Window) {
-	if len(win_.src.touches) > 0 {return}
+	if len(win_.src.touches) > 0 || win_pen_any_down(win_) {return}
 	win_.src.suppress_mouse_up = win_.src.suppress_seen_down
 	win_.src.suppress_seen_down = false
 }
@@ -1568,6 +1627,258 @@ win_touch_cancel_one :: proc(win_: ^Window, id: u32, x, y: i32, use_stored: bool
 	if use_stored {cx, cy = t.x, t.y}
 	touch_callback(win_, id, cx, cy, 0, .Cancel)
 	win_touch_end_maybe_clear_suppress(win_)
+}
+
+@(private = "file")
+win_pen_find :: proc(win_: ^Window, id: u32) -> int {
+	for t, i in win_.src.pens {
+		if t.id == id {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+win_pen_any_down :: proc(win_: ^Window) -> bool {
+	for t in win_.src.pens {
+		if t.down {return true}
+	}
+	return false
+}
+
+@(private = "file")
+win_pen_end_maybe_clear_suppress :: proc(win_: ^Window) {
+	if win_pen_any_down(win_) || len(win_.src.touches) > 0 {return}
+	win_.src.suppress_mouse_up = win_.src.suppress_seen_down
+	win_.src.suppress_seen_down = false
+}
+
+@(private = "file")
+win_window_alive :: proc(win_: ^Window) -> bool {
+	if win_ == nil {return false}
+	for w := info.root; w != nil; w = w.next {
+		if w == win_ {return true}
+	}
+	return false
+}
+
+@(private = "file")
+win_pen_cancel_all :: proc(win_: ^Window) {
+	if win_ == nil {return}
+	tracks := win_.src.pens
+	win_.src.pens = nil
+	win_pen_end_maybe_clear_suppress(win_)
+	for t in tracks {
+		if !win_window_alive(win_) {break}
+		if t.down {
+			pen_callback(win_, t.id, t.x, t.y, 0, t.tilt_x, t.tilt_y, t.rotation, t.tool, false, .Cancel)
+		}
+		if !win_window_alive(win_) {break}
+		pen_callback(win_, t.id, t.x, t.y, 0, t.tilt_x, t.tilt_y, t.rotation, t.tool, false, .Proximity_Out)
+	}
+	if tracks != nil {delete(tracks)}
+}
+
+@(private = "file")
+win_pen_cancel_one :: proc(
+	win_: ^Window,
+	id: u32,
+	x, y: i32,
+	tilt_x, tilt_y, rotation: f32,
+	tool: Pen_Tool,
+) {
+	idx := win_pen_find(win_, id)
+	if idx < 0 {return}
+	was_down := win_.src.pens[idx].down
+	ordered_remove(&win_.src.pens, idx)
+	if was_down {win_pen_end_maybe_clear_suppress(win_)}
+	if was_down {
+		pen_callback(win_, id, x, y, 0, tilt_x, tilt_y, rotation, tool, false, .Cancel)
+		if !win_window_alive(win_) {return}
+	}
+	pen_callback(win_, id, x, y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_Out)
+}
+
+@(private = "file")
+handle_pen_input :: proc(
+	win_: ^Window,
+	msg: win.UINT,
+	wparam: win.WPARAM,
+	lparam: win.LPARAM,
+	id: u32,
+	src_info: POINTER_INFO,
+	have_info: bool,
+) -> win.LRESULT {
+	p := &info.platform
+	pen_info := POINTER_PEN_INFO{}
+	have_pen := false
+	info_pt := src_info
+	if have_info && p.get_pointer_pen_info_proc != nil {
+		have_pen = p.get_pointer_pen_info_proc(win.UINT(id), &pen_info) != false
+		if have_pen {info_pt = pen_info.pointerInfo}
+	}
+
+	idx := win_pen_find(win_, id)
+	tracked := idx >= 0
+	stored := Pen_Track_Win{}
+	if tracked {stored = win_.src.pens[idx]}
+
+	pt := win.POINT{stored.x, stored.y}
+	if have_info {
+		pt = info_pt.ptPixelLocation
+		_ = win.ScreenToClient(win_.src.window, &pt)
+	}
+	in_contact := have_info && .in_contact in info_pt.pointerFlags
+	canceled := have_info && .canceled in info_pt.pointerFlags
+
+	tool: Pen_Tool = .Pen
+	pressure: f32
+	tilt_x, tilt_y, rotation: f32
+	if tracked {
+		tool = stored.tool
+		tilt_x, tilt_y, rotation = stored.tilt_x, stored.tilt_y, stored.rotation
+	}
+	if have_pen {
+		tool = .Pen
+		if (pen_info.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0 {
+			tool = .Eraser
+		}
+		if (pen_info.penMask & PEN_MASK_PRESSURE) != 0 {
+			pressure = clamp(f32(pen_info.pressure) / 1024, 0, 1)
+		} else if tracked {
+			pressure = stored.pressure
+		} else {
+			pressure = in_contact ? 1 : 0
+		}
+		if (pen_info.penMask & PEN_MASK_ROTATION) != 0 {
+			rotation = f32(pen_info.rotation)
+		}
+		if (pen_info.penMask & PEN_MASK_TILT_X) != 0 {tilt_x = f32(pen_info.tiltX)}
+		if (pen_info.penMask & PEN_MASK_TILT_Y) != 0 {tilt_y = f32(pen_info.tiltY)}
+	} else if tracked {
+		pressure = stored.pressure
+	} else if have_info {
+		pressure = in_contact ? 1 : 0
+	}
+
+	switch msg {
+	case win.WM_POINTERENTER:
+		if canceled && tracked {
+			win_pen_cancel_one(win_, id, pt.x, pt.y, tilt_x, tilt_y, rotation, tool)
+			break
+		}
+		if canceled {break}
+		if tracked {
+			if have_info {
+				win_.src.pens[idx].x, win_.src.pens[idx].y = pt.x, pt.y
+				win_.src.pens[idx].pressure = pressure
+				win_.src.pens[idx].tilt_x, win_.src.pens[idx].tilt_y = tilt_x, tilt_y
+				win_.src.pens[idx].rotation = rotation
+				win_.src.pens[idx].tool = tool
+			}
+			break
+		}
+		if !have_info {break}
+		append(&win_.src.pens, Pen_Track_Win{id = id, x = pt.x, y = pt.y, pressure = pressure, tilt_x = tilt_x, tilt_y = tilt_y, rotation = rotation, tool = tool, down = false})
+		pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_In)
+	case win.WM_POINTERDOWN:
+		if canceled {
+			win_pen_cancel_one(win_, id, pt.x, pt.y, tilt_x, tilt_y, rotation, tool)
+			break
+		}
+		was_down := tracked && stored.down
+		if tracked {
+			win_.src.pens[idx].x, win_.src.pens[idx].y = pt.x, pt.y
+			win_.src.pens[idx].pressure = pressure
+			win_.src.pens[idx].tilt_x, win_.src.pens[idx].tilt_y = tilt_x, tilt_y
+			win_.src.pens[idx].rotation = rotation
+			win_.src.pens[idx].tool = tool
+			win_.src.pens[idx].down = true
+		} else {
+			if !have_info {break}
+			append(&win_.src.pens, Pen_Track_Win{id = id, x = pt.x, y = pt.y, pressure = pressure, tilt_x = tilt_x, tilt_y = tilt_y, rotation = rotation, tool = tool, down = false})
+			pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_In)
+			if !win_window_alive(win_) {break}
+			nidx := win_pen_find(win_, id)
+			if nidx < 0 {break}
+			win_.src.pens[nidx].down = true
+		}
+		if !was_down && !p.mouse_in_pointer_suppressed {
+			win_.src.suppress_mouse_up = true
+		}
+		pen_callback(win_, id, pt.x, pt.y, pressure, tilt_x, tilt_y, rotation, tool, true, was_down ? .Move : .Down)
+	case win.WM_POINTERUPDATE:
+		if canceled {
+			win_pen_cancel_one(win_, id, pt.x, pt.y, tilt_x, tilt_y, rotation, tool)
+			break
+		}
+		down_now := in_contact
+		if !have_info {down_now = stored.down}
+		was_down := tracked && stored.down
+		if tracked {
+			win_.src.pens[idx].x, win_.src.pens[idx].y = pt.x, pt.y
+			win_.src.pens[idx].pressure = pressure
+			win_.src.pens[idx].tilt_x, win_.src.pens[idx].tilt_y = tilt_x, tilt_y
+			win_.src.pens[idx].rotation = rotation
+			win_.src.pens[idx].tool = tool
+			win_.src.pens[idx].down = down_now
+		} else {
+			if !have_info {break}
+			append(&win_.src.pens, Pen_Track_Win{id = id, x = pt.x, y = pt.y, pressure = pressure, tilt_x = tilt_x, tilt_y = tilt_y, rotation = rotation, tool = tool, down = false})
+			pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_In)
+			if !win_window_alive(win_) {break}
+			nidx := win_pen_find(win_, id)
+			if nidx < 0 {break}
+			win_.src.pens[nidx].down = down_now
+		}
+		if down_now && !was_down && !p.mouse_in_pointer_suppressed {
+			win_.src.suppress_mouse_up = true
+		}
+		if was_down && !down_now {win_pen_end_maybe_clear_suppress(win_)}
+		action: Pen_Action = .Move
+		if down_now && !was_down {action = .Down}
+		pen_callback(win_, id, pt.x, pt.y, pressure, tilt_x, tilt_y, rotation, tool, down_now, action)
+	case win.WM_POINTERUP:
+		if !tracked {break}
+		if canceled {
+			win_pen_cancel_one(win_, id, pt.x, pt.y, tilt_x, tilt_y, rotation, tool)
+			break
+		}
+		was_down := stored.down
+		win_.src.pens[idx].down = false
+		win_.src.pens[idx].pressure = 0
+		if have_info {
+			win_.src.pens[idx].x, win_.src.pens[idx].y = pt.x, pt.y
+			win_.src.pens[idx].pressure = 0
+			win_.src.pens[idx].tilt_x, win_.src.pens[idx].tilt_y = tilt_x, tilt_y
+			win_.src.pens[idx].rotation = rotation
+			win_.src.pens[idx].tool = tool
+		}
+		if was_down {win_pen_end_maybe_clear_suppress(win_)}
+		pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Up)
+	case win.WM_POINTERLEAVE:
+		// Down+leave is rare (implicit capture); cancel the contact, then Out.
+		if !tracked {break}
+		was_down := stored.down
+		ordered_remove(&win_.src.pens, idx)
+		if was_down {win_pen_end_maybe_clear_suppress(win_)}
+		if was_down {
+			pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Cancel)
+			if !win_window_alive(win_) {break}
+		}
+		pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_Out)
+	case win.WM_POINTERCAPTURECHANGED:
+		if !tracked {break}
+		was_down := stored.down
+		ordered_remove(&win_.src.pens, idx)
+		if was_down {win_pen_end_maybe_clear_suppress(win_)}
+		if was_down {
+			pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Cancel)
+			if !win_window_alive(win_) {break}
+		}
+		pen_callback(win_, id, pt.x, pt.y, 0, tilt_x, tilt_y, rotation, tool, false, .Proximity_Out)
+	}
+	if !win_window_alive(win_) {return 0}
+	return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
 }
 
 @(private = "file")
@@ -1596,6 +1907,12 @@ handle_pointer_input :: proc(
 
 	if !have_info && msg == win.WM_POINTERDOWN {
 		return win.DefWindowProcW(win_.src.window, msg, wparam, lparam)
+	}
+	if have_info && info_pt.pointerType == .PT_PEN {
+		return handle_pen_input(win_, msg, wparam, lparam, id, info_pt, true)
+	}
+	if !have_info && win_pen_find(win_, id) >= 0 {
+		return handle_pen_input(win_, msg, wparam, lparam, id, info_pt, false)
 	}
 
 	pt := win.POINT{0, 0}
@@ -1657,7 +1974,8 @@ handle_pointer_input :: proc(
 
 @(private = "file")
 handle_mouse_button :: proc(win_: ^Window, button: Mouse_Button, down: bool) -> win.LRESULT {
-	if len(win_.src.touches) > 0 {
+	if len(win_.src.touches) > 0 ||
+	   (!info.platform.mouse_in_pointer_suppressed && win_pen_any_down(win_)) {
 		if down && !info.platform.mouse_in_pointer_suppressed {
 			win_.src.suppress_seen_down = true
 			win_.src.suppress_mouse_up = true
@@ -1801,6 +2119,7 @@ wnd_proc :: proc "system" (
 
 	case win.WM_DESTROY:
 		win_touch_cancel_all(win_)
+		win_pen_cancel_all(win_)
 		delete_key(&info.platform.windows, hwnd)
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -1814,6 +2133,7 @@ wnd_proc :: proc "system" (
 	case win.WM_CANCELMODE:
 		win_release_mouse_buttons(win_)
 		win_touch_cancel_all(win_)
+		win_pen_cancel_all(win_)
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 
 	case win.WM_ACTIVATE:
@@ -1962,7 +2282,10 @@ wnd_proc :: proc "system" (
 		return 0
 
 	case win.WM_MOUSEMOVE:
-		if len(win_.src.touches) > 0 {return 0}
+		if len(win_.src.touches) > 0 ||
+		   (!info.platform.mouse_in_pointer_suppressed && win_pen_any_down(win_)) {
+			return 0
+		}
 		x := i32(win.GET_X_LPARAM(lparam))
 		y := i32(win.GET_Y_LPARAM(lparam))
 		if !win_.internal.mouse_inside {
@@ -2017,7 +2340,7 @@ wnd_proc :: proc "system" (
 		mouse_scroll_callback(win_, f32(delta) / f32(win.WHEEL_DELTA), 0)
 		return 0
 
-	case win.WM_POINTERDOWN, win.WM_POINTERUPDATE, win.WM_POINTERUP, win.WM_POINTERCAPTURECHANGED:
+	case win.WM_POINTERDOWN, win.WM_POINTERUPDATE, win.WM_POINTERUP, win.WM_POINTERCAPTURECHANGED, win.WM_POINTERENTER, win.WM_POINTERLEAVE:
 		return handle_pointer_input(win_, msg, wparam, lparam)
 
 	case win.WM_INPUT:
