@@ -52,6 +52,12 @@ GL_Context_Kind :: enum u8 {
 	EGL,
 }
 
+Wl_Egl_Win_Surface :: struct {
+	win:        ^Window,
+	egl_window: rawptr,
+	surface:    egl.Surface,
+}
+
 GL_Context :: struct {
 	kind:          GL_Context_Kind,
 
@@ -63,9 +69,31 @@ GL_Context :: struct {
 	egl_config:    egl.Config,
 	egl_surface:   egl.Surface,
 	egl_context:   egl.Context,
+	major:         i32,
+	minor:         i32,
 
-	// Wayland
 	wl_egl_window: rawptr,
+	wl_surfaces:   [dynamic]Wl_Egl_Win_Surface,
+}
+
+linux_clone_egl_context :: proc(ctx: ^GL_Context) -> ^GL_Context {
+	if ctx == nil || ctx.kind != .EGL || ctx.egl_display == nil {return nil}
+	attribs := [5]i32 {
+		egl.CONTEXT_MAJOR_VERSION,
+		max(ctx.major, 1),
+		egl.CONTEXT_MINOR_VERSION,
+		ctx.minor,
+		egl.NONE,
+	}
+	new_ctx := egl.CreateContext(ctx.egl_display, ctx.egl_config, ctx.egl_context, &attribs[0])
+	if new_ctx == nil {return nil}
+	out := new(GL_Context)
+	out.kind = .EGL
+	out.egl_display = ctx.egl_display
+	out.egl_config = ctx.egl_config
+	out.egl_context = new_ctx
+	out.major, out.minor = ctx.major, ctx.minor
+	return out
 }
 
 
@@ -93,6 +121,19 @@ platform_deinit :: proc() {
 	} else {
 		x11_deinit()
 	}
+	linux_shutdown_pollers()
+}
+
+@(private = "file")
+linux_shutdown_pollers :: proc() {
+	for i in 0 ..< len(linux_gamepads) {
+		posix.close(linux_gamepads[i].fd)
+		delete(linux_gamepads[i].path)
+	}
+	if linux_gamepads != nil {delete(linux_gamepads); linux_gamepads = nil}
+	linux_gamepad_dir_time = {}
+	linux_lowmem_active = false
+	linux_lowmem_started = false
 }
 
 platform_init_keycodes :: proc() {
@@ -1067,7 +1108,7 @@ linux_lowmem_started: bool
 @(private = "file")
 linux_lowmem_last: time.Tick
 @(private = "file")
-linux_pressure_path: cstring
+linux_pressure_path: cstring = "/proc/pressure/memory"
 
 @(private = "file")
 linux_poll_low_memory :: proc() {
@@ -1075,9 +1116,6 @@ linux_poll_low_memory :: proc() {
 	if linux_lowmem_started && time.tick_since(linux_lowmem_last) < 250 * time.Millisecond {return}
 	linux_lowmem_started = true
 	linux_lowmem_last = now
-	if linux_pressure_path == nil {
-		linux_pressure_path = strings.clone_to_cstring("/proc/pressure/memory", context.allocator)
-	}
 	fd := posix.open(linux_pressure_path, {})
 	if fd == -1 {return}
 	defer posix.close(fd)

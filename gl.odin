@@ -196,6 +196,14 @@ clone_context_opengl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool)
 	if ctx == nil {return nil, false}
 	clone = new(GL_Context)
 	clone^ = ctx^
+	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+		if clone.kind == .EGL {
+			fixed := linux_clone_egl_context(clone)
+			if fixed == nil {free(clone); return nil, false}
+			clone^ = fixed^
+			free(fixed)
+		}
+	}
 	return clone, true
 }
 
@@ -204,6 +212,14 @@ clone_context_egl :: proc(ctx: ^GL_Context) -> (clone: ^GL_Context, ok: bool) {
 	if ctx == nil {return nil, false}
 	clone = new(GL_Context)
 	clone^ = ctx^
+	when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+		if clone.kind == .EGL {
+			fixed := linux_clone_egl_context(clone)
+			if fixed == nil {free(clone); return nil, false}
+			clone^ = fixed^
+			free(fixed)
+		}
+	}
 	return clone, true
 }
 

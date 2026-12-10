@@ -19,9 +19,7 @@ when ODIN_PLATFORM_SUBTARGET != .Android {
 // ---------------------------------------------------------------------------
 
 foreign import wl_client "system:wayland-client"
-foreign import wl_cursor_lib "system:wayland-cursor"
 foreign import wl_egl "system:wayland-egl"
-foreign import xkb "system:xkbcommon"
 
 Wl_Proxy :: struct {}
 Wl_Display :: struct {}
@@ -37,6 +35,9 @@ Wl_Pointer :: struct {}
 Wl_Keyboard :: struct {}
 Wl_Output :: struct {}
 Wl_Callback :: struct {}
+Wl_Touch :: struct {}
+Wp_Fractional_Scale_Manager_V1 :: struct {}
+Wp_Fractional_Scale_V1 :: struct {}
 Wl_Data_Device_Manager :: struct {}
 Wl_Data_Device :: struct {}
 Wl_Data_Offer :: struct {}
@@ -90,7 +91,6 @@ Wl_Message :: struct {
 foreign wl_client {
 	wl_display_connect :: proc(name: cstring) -> ^Wl_Display ---
 	wl_display_disconnect :: proc(display: ^Wl_Display) ---
-	wl_display_dispatch :: proc(display: ^Wl_Display) -> i32 ---
 	wl_display_dispatch_pending :: proc(display: ^Wl_Display) -> i32 ---
 	wl_display_flush :: proc(display: ^Wl_Display) -> i32 ---
 	wl_display_roundtrip :: proc(display: ^Wl_Display) -> i32 ---
@@ -116,6 +116,7 @@ foreign wl_client {
 	wl_seat_interface: Wl_Interface
 	wl_pointer_interface: Wl_Interface
 	wl_keyboard_interface: Wl_Interface
+	wl_touch_interface: Wl_Interface
 	wl_output_interface: Wl_Interface
 	wl_callback_interface: Wl_Interface
 	wl_data_device_manager_interface: Wl_Interface
@@ -144,19 +145,91 @@ XKB_KEYMAP_FORMAT_TEXT_V1 :: i32(1)
 XKB_KEYMAP_COMPILE_NO_FLAGS :: i32(0)
 XKB_STATE_MODS_EFFECTIVE :: i32(1)
 
-@(default_calling_convention = "c")
-foreign xkb {
-	xkb_context_new :: proc(flags: i32) -> ^Xkb_Context ---
-	xkb_context_unref :: proc(ctx: ^Xkb_Context) ---
-	xkb_keymap_new_from_string :: proc(ctx: ^Xkb_Context, str: cstring, format: i32, flags: i32) -> ^Xkb_Keymap ---
-	xkb_keymap_unref :: proc(keymap: ^Xkb_Keymap) ---
-	xkb_state_new :: proc(keymap: ^Xkb_Keymap) -> ^Xkb_State ---
-	xkb_state_unref :: proc(state: ^Xkb_State) ---
-	xkb_state_update_mask :: proc(state: ^Xkb_State, depressed_mods, latched_mods, locked_mods, depressed_layout, latched_layout, locked_layout: u32) -> i32 ---
-	xkb_state_key_get_one_sym :: proc(state: ^Xkb_State, key: u32) -> u32 ---
-	xkb_state_key_get_utf8 :: proc(state: ^Xkb_State, key: u32, buffer: cstring, size: uint) -> i32 ---
-	xkb_keysym_to_utf32 :: proc(keysym: u32) -> u32 ---
-	xkb_state_mod_name_is_active :: proc(state: ^Xkb_State, name: cstring, type: i32) -> i32 ---
+xkb_context_new: proc "c" (flags: i32) -> ^Xkb_Context
+xkb_context_unref: proc "c" (ctx: ^Xkb_Context)
+xkb_keymap_new_from_string: proc "c" (
+	ctx: ^Xkb_Context,
+	str: cstring,
+	format: i32,
+	flags: i32,
+) -> ^Xkb_Keymap
+xkb_keymap_unref: proc "c" (keymap: ^Xkb_Keymap)
+xkb_state_new: proc "c" (keymap: ^Xkb_Keymap) -> ^Xkb_State
+xkb_state_unref: proc "c" (state: ^Xkb_State)
+xkb_state_update_mask: proc "c" (
+	state: ^Xkb_State,
+	depressed_mods, latched_mods, locked_mods, depressed_layout, latched_layout, locked_layout: u32,
+) -> i32
+xkb_state_key_get_utf8: proc "c" (state: ^Xkb_State, key: u32, buffer: cstring, size: uint) -> i32
+xkb_state_mod_name_is_active: proc "c" (state: ^Xkb_State, name: cstring, type: i32) -> i32
+
+wl_cursor_theme_load: proc "c" (name: cstring, size: i32, shm: ^Wl_Shm) -> ^Wl_Cursor_Theme
+wl_cursor_theme_destroy: proc "c" (theme: ^Wl_Cursor_Theme)
+wl_cursor_theme_get_cursor: proc "c" (theme: ^Wl_Cursor_Theme, name: cstring) -> ^Wl_Cursor
+wl_cursor_image_get_buffer: proc "c" (image: ^Wl_Cursor_Image) -> ^Wl_Buffer
+
+wl_optional_loaded: bool
+wl_xkb_lib: dynlib.Library
+wl_cursor_lib_handle: dynlib.Library
+
+@(private = "file")
+wl_dyn_sym :: proc(lib: dynlib.Library, name: string, $T: typeid) -> T {
+	ptr, found := dynlib.symbol_address(lib, name)
+	if !found || ptr == nil {return nil}
+	return transmute(T)ptr
+}
+
+@(private = "file")
+wl_load_optional_libs :: proc() {
+	if wl_optional_loaded {return}
+	wl_optional_loaded = true
+	if lib, ok := dynlib.load_library("libxkbcommon.so.0"); ok {
+		wl_xkb_lib = lib
+		xkb_context_new = wl_dyn_sym(lib, "xkb_context_new", type_of(xkb_context_new))
+		xkb_context_unref = wl_dyn_sym(lib, "xkb_context_unref", type_of(xkb_context_unref))
+		xkb_keymap_new_from_string = wl_dyn_sym(
+			lib,
+			"xkb_keymap_new_from_string",
+			type_of(xkb_keymap_new_from_string),
+		)
+		xkb_keymap_unref = wl_dyn_sym(lib, "xkb_keymap_unref", type_of(xkb_keymap_unref))
+		xkb_state_new = wl_dyn_sym(lib, "xkb_state_new", type_of(xkb_state_new))
+		xkb_state_unref = wl_dyn_sym(lib, "xkb_state_unref", type_of(xkb_state_unref))
+		xkb_state_update_mask = wl_dyn_sym(
+			lib,
+			"xkb_state_update_mask",
+			type_of(xkb_state_update_mask),
+		)
+		xkb_state_key_get_utf8 = wl_dyn_sym(
+			lib,
+			"xkb_state_key_get_utf8",
+			type_of(xkb_state_key_get_utf8),
+		)
+		xkb_state_mod_name_is_active = wl_dyn_sym(
+			lib,
+			"xkb_state_mod_name_is_active",
+			type_of(xkb_state_mod_name_is_active),
+		)
+	}
+	if lib, ok := dynlib.load_library("libwayland-cursor.so.0"); ok {
+		wl_cursor_lib_handle = lib
+		wl_cursor_theme_load = wl_dyn_sym(lib, "wl_cursor_theme_load", type_of(wl_cursor_theme_load))
+		wl_cursor_theme_destroy = wl_dyn_sym(
+			lib,
+			"wl_cursor_theme_destroy",
+			type_of(wl_cursor_theme_destroy),
+		)
+		wl_cursor_theme_get_cursor = wl_dyn_sym(
+			lib,
+			"wl_cursor_theme_get_cursor",
+			type_of(wl_cursor_theme_get_cursor),
+		)
+		wl_cursor_image_get_buffer = wl_dyn_sym(
+			lib,
+			"wl_cursor_image_get_buffer",
+			type_of(wl_cursor_image_get_buffer),
+		)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -245,13 +318,6 @@ Libdecor_Frame_Unset_Maximized :: #type proc "c" (frame: ^Libdecor_Frame)
 Libdecor_Frame_Set_Minimized :: #type proc "c" (frame: ^Libdecor_Frame)
 Libdecor_Frame_Set_Fullscreen :: #type proc "c" (frame: ^Libdecor_Frame, output: ^Wl_Output)
 Libdecor_Frame_Unset_Fullscreen :: #type proc "c" (frame: ^Libdecor_Frame)
-Libdecor_Frame_Resize :: #type proc "c" (
-	frame: ^Libdecor_Frame,
-	seat: ^Wl_Seat,
-	serial: u32,
-	edge: i32,
-)
-Libdecor_Frame_Move :: #type proc "c" (frame: ^Libdecor_Frame, seat: ^Wl_Seat, serial: u32)
 Libdecor_Frame_Commit :: #type proc "c" (
 	frame: ^Libdecor_Frame,
 	state: ^Libdecor_State,
@@ -290,8 +356,6 @@ libdecor_frame_unset_maximized: Libdecor_Frame_Unset_Maximized
 libdecor_frame_set_minimized: Libdecor_Frame_Set_Minimized
 libdecor_frame_set_fullscreen: Libdecor_Frame_Set_Fullscreen
 libdecor_frame_unset_fullscreen: Libdecor_Frame_Unset_Fullscreen
-libdecor_frame_resize: Libdecor_Frame_Resize
-libdecor_frame_move: Libdecor_Frame_Move
 libdecor_frame_commit: Libdecor_Frame_Commit
 libdecor_frame_map: Libdecor_Frame_Map
 libdecor_frame_get_xdg_toplevel: Libdecor_Frame_Get_Xdg_Toplevel
@@ -374,8 +438,6 @@ libdecor_load :: proc() -> bool {
 		"libdecor_frame_unset_fullscreen",
 		Libdecor_Frame_Unset_Fullscreen,
 	)
-	libdecor_frame_resize = libdecor_sym(lib, "libdecor_frame_resize", Libdecor_Frame_Resize)
-	libdecor_frame_move = libdecor_sym(lib, "libdecor_frame_move", Libdecor_Frame_Move)
 	libdecor_frame_commit = libdecor_sym(lib, "libdecor_frame_commit", Libdecor_Frame_Commit)
 	libdecor_frame_map = libdecor_sym(lib, "libdecor_frame_map", Libdecor_Frame_Map)
 	libdecor_frame_get_xdg_toplevel = libdecor_sym(
@@ -445,6 +507,8 @@ Xdg_Toplevel_Icon_Manager_V1_Interface: Wl_Interface
 Xdg_Toplevel_Icon_V1_Interface: Wl_Interface
 Zxdg_Output_Manager_V1_Interface: Wl_Interface
 Zxdg_Output_V1_Interface: Wl_Interface
+Wp_Fractional_Scale_Manager_V1_Interface: Wl_Interface
+Wp_Fractional_Scale_V1_Interface: Wl_Interface
 
 pc_lock_pointer_types := [5]^Wl_Interface {
 	&Zwp_Locked_Pointer_V1_Interface,
@@ -539,6 +603,14 @@ xdg_output_events := [5]Wl_Message {
 	{"description", "2s", nil},
 }
 
+frac_scale_get_types := [2]^Wl_Interface{&Wp_Fractional_Scale_V1_Interface, &wl_surface_interface}
+frac_manager_requests := [2]Wl_Message {
+	{"destroy", "", nil},
+	{"get_fractional_scale", "no", &frac_scale_get_types[0]},
+}
+frac_scale_requests := [1]Wl_Message{{"destroy", "", nil}}
+frac_scale_events := [1]Wl_Message{{"preferred_scale", "u", nil}}
+
 xdg_wm_base_get_xdg_surface_types := [2]^Wl_Interface {
 	&Xdg_Surface_Interface,
 	&wl_surface_interface,
@@ -581,7 +653,12 @@ xdg_toplevel_requests := [14]Wl_Message {
 	{"unset_fullscreen", "", nil},
 	{"set_minimized", "", nil},
 }
-xdg_toplevel_events := [2]Wl_Message{{"configure", "iia", nil}, {"close", "", nil}}
+xdg_toplevel_events := [4]Wl_Message {
+	{"configure", "iia", nil},
+	{"close", "", nil},
+	{"configure_bounds", "4ii", nil},
+	{"wm_capabilities", "5a", nil},
+}
 
 zxdg_decoration_manager_get_toplevel_types := [2]^Wl_Interface {
 	&Zxdg_Toplevel_Decoration_Interface,
@@ -602,7 +679,7 @@ zxdg_toplevel_decoration_events := [1]Wl_Message{{"configure", "u", nil}}
 init_xdg_interfaces :: proc() {
 	Xdg_Wm_Base_Interface = {
 		name         = "xdg_wm_base",
-		version      = 1,
+		version      = 7,
 		method_count = 4,
 		methods      = &xdg_wm_base_requests[0],
 		event_count  = 1,
@@ -610,7 +687,7 @@ init_xdg_interfaces :: proc() {
 	}
 	Xdg_Surface_Interface = {
 		name         = "xdg_surface",
-		version      = 1,
+		version      = 7,
 		method_count = 5,
 		methods      = &xdg_surface_requests[0],
 		event_count  = 1,
@@ -618,11 +695,27 @@ init_xdg_interfaces :: proc() {
 	}
 	Xdg_Toplevel_Interface = {
 		name         = "xdg_toplevel",
-		version      = 1,
+		version      = 7,
 		method_count = 14,
 		methods      = &xdg_toplevel_requests[0],
-		event_count  = 2,
+		event_count  = 4,
 		events       = &xdg_toplevel_events[0],
+	}
+	Wp_Fractional_Scale_Manager_V1_Interface = {
+		name         = "wp_fractional_scale_manager_v1",
+		version      = 1,
+		method_count = 2,
+		methods      = &frac_manager_requests[0],
+		event_count  = 0,
+		events       = nil,
+	}
+	Wp_Fractional_Scale_V1_Interface = {
+		name         = "wp_fractional_scale_v1",
+		version      = 1,
+		method_count = 1,
+		methods      = &frac_scale_requests[0],
+		event_count  = 1,
+		events       = &frac_scale_events[0],
 	}
 	Zxdg_Decoration_Manager_Interface = {
 		name         = "zxdg_decoration_manager_v1",
@@ -847,7 +940,34 @@ wl_surface_destroy :: proc(surface: ^Wl_Surface) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(surface)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+wl_surface_set_buffer_scale :: proc(surface: ^Wl_Surface, scale: i32) {
+	if wl_proxy_get_version(as_proxy(surface)) < 3 {return}
+	_ = wl_proxy_marshal_flags(
+		as_proxy(surface),
+		8,
+		nil,
+		wl_proxy_get_version(as_proxy(surface)),
 		0,
+		scale,
+	)
+}
+
+@(private = "file")
+wl_surface_frame :: proc(surface: ^Wl_Surface) -> ^Wl_Callback {
+	return (^Wl_Callback)(
+		wl_proxy_marshal_flags(
+			as_proxy(surface),
+			3,
+			&wl_callback_interface,
+			wl_proxy_get_version(as_proxy(surface)),
+			0,
+			rawptr(nil),
+		),
 	)
 }
 
@@ -858,7 +978,7 @@ wl_region_destroy :: proc(region: ^Wl_Region) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(region)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -903,7 +1023,13 @@ wl_shm_pool_create_buffer :: proc(
 
 @(private = "file")
 wl_shm_pool_destroy :: proc(pool: ^Wl_Shm_Pool) {
-	_ = wl_proxy_marshal_flags(as_proxy(pool), 1, nil, wl_proxy_get_version(as_proxy(pool)), 0)
+	_ = wl_proxy_marshal_flags(
+		as_proxy(pool),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(pool)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
 }
 
 @(private = "file")
@@ -913,7 +1039,7 @@ wl_buffer_destroy :: proc(buffer: ^Wl_Buffer) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(buffer)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -924,6 +1050,20 @@ wl_seat_get_pointer :: proc(seat: ^Wl_Seat) -> ^Wl_Pointer {
 			as_proxy(seat),
 			0,
 			&wl_pointer_interface,
+			wl_proxy_get_version(as_proxy(seat)),
+			0,
+			rawptr(nil),
+		),
+	)
+}
+
+@(private = "file")
+wl_seat_get_touch :: proc(seat: ^Wl_Seat) -> ^Wl_Touch {
+	return (^Wl_Touch)(
+		wl_proxy_marshal_flags(
+			as_proxy(seat),
+			2,
+			&wl_touch_interface,
 			wl_proxy_get_version(as_proxy(seat)),
 			0,
 			rawptr(nil),
@@ -974,7 +1114,7 @@ wl_output_release :: proc(output: ^Wl_Output) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(output)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1167,7 +1307,7 @@ xdg_surface_destroy :: proc(surface: ^Xdg_Surface) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(surface)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1311,7 +1451,7 @@ xdg_toplevel_destroy :: proc(toplevel: ^Xdg_Toplevel) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(toplevel)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1347,7 +1487,13 @@ zxdg_toplevel_decoration_set_mode :: proc(dec: ^Zxdg_Toplevel_Decoration, mode: 
 
 @(private = "file")
 zxdg_toplevel_decoration_destroy :: proc(dec: ^Zxdg_Toplevel_Decoration) {
-	_ = wl_proxy_marshal_flags(as_proxy(dec), 0, nil, wl_proxy_get_version(as_proxy(dec)), 0)
+	_ = wl_proxy_marshal_flags(
+		as_proxy(dec),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(dec)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
 }
 
 @(private = "file")
@@ -1380,7 +1526,7 @@ zwp_locked_pointer_destroy :: proc(locked: ^Zwp_Locked_Pointer_V1) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(locked)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1409,7 +1555,7 @@ zwp_relative_pointer_destroy :: proc(relative: ^Zwp_Relative_Pointer_V1) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(relative)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1528,7 +1674,7 @@ xdg_activation_token_destroy :: proc(token: ^Xdg_Activation_Token_V1) {
 		4,
 		nil,
 		wl_proxy_get_version(as_proxy(token)),
-		0,
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
@@ -1584,7 +1730,13 @@ xdg_toplevel_icon_add_buffer :: proc(
 
 @(private = "file")
 xdg_toplevel_icon_destroy :: proc(icon: ^Xdg_Toplevel_Icon_V1) {
-	_ = wl_proxy_marshal_flags(as_proxy(icon), 0, nil, wl_proxy_get_version(as_proxy(icon)), 0)
+	_ = wl_proxy_marshal_flags(
+		as_proxy(icon),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(icon)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
 }
 
 @(private = "file")
@@ -1612,21 +1764,55 @@ zxdg_output_destroy :: proc(output: ^Zxdg_Output_V1) {
 		0,
 		nil,
 		wl_proxy_get_version(as_proxy(output)),
+		WL_MARSHAL_FLAG_DESTROY,
+	)
+}
+
+@(private = "file")
+zwp_locked_pointer_set_hint :: proc(locked: ^Zwp_Locked_Pointer_V1, x, y: i32) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(locked),
+		1,
+		nil,
+		wl_proxy_get_version(as_proxy(locked)),
 		0,
+		x,
+		y,
+	)
+}
+
+@(private = "file")
+wp_fractional_scale_manager_get :: proc(
+	manager: ^Wp_Fractional_Scale_Manager_V1,
+	surface: ^Wl_Surface,
+) -> ^Wp_Fractional_Scale_V1 {
+	return (^Wp_Fractional_Scale_V1)(
+		wl_proxy_marshal_flags(
+			as_proxy(manager),
+			1,
+			&Wp_Fractional_Scale_V1_Interface,
+			wl_proxy_get_version(as_proxy(manager)),
+			0,
+			rawptr(nil),
+			surface,
+		),
+	)
+}
+
+@(private = "file")
+wp_fractional_scale_destroy :: proc(obj: ^Wp_Fractional_Scale_V1) {
+	_ = wl_proxy_marshal_flags(
+		as_proxy(obj),
+		0,
+		nil,
+		wl_proxy_get_version(as_proxy(obj)),
+		WL_MARSHAL_FLAG_DESTROY,
 	)
 }
 
 // ---------------------------------------------------------------------------
 // Cursor helpers
 // ---------------------------------------------------------------------------
-
-@(default_calling_convention = "c")
-foreign wl_cursor_lib {
-	wl_cursor_theme_load :: proc(name: cstring, size: i32, shm: ^Wl_Shm) -> ^Wl_Cursor_Theme ---
-	wl_cursor_theme_destroy :: proc(theme: ^Wl_Cursor_Theme) ---
-	wl_cursor_theme_get_cursor :: proc(theme: ^Wl_Cursor_Theme, name: cstring) -> ^Wl_Cursor ---
-	wl_cursor_image_get_buffer :: proc(image: ^Wl_Cursor_Image) -> ^Wl_Buffer ---
-}
 
 Wl_Cursor_Image_Data :: struct {
 	width:     u32,
@@ -1648,7 +1834,9 @@ Wl_Cursor_Data :: struct {
 
 Wayland_Output :: struct {
 	proxy:        ^Wl_Output,
+	registry_name: u32,
 	xdg_output:   ^Zxdg_Output_V1,
+	xdg_done:     bool,
 	x, y:         i32,
 	w, h:         i32,
 	phys_w:       i32,
@@ -1685,6 +1873,50 @@ Activation_Request :: struct {
 	done:    bool,
 }
 
+Wl_Buffer_Slot :: struct {
+	win:   ^Window,
+	index: i32,
+}
+
+Touch_Track :: struct {
+	id:  u32,
+	win: ^Window,
+	x:   i32,
+	y:   i32,
+}
+
+Wl_Window_Pair :: struct {
+	surface: ^Wl_Surface,
+	win:     ^Window,
+}
+
+Wl_Monitor_Snap :: struct {
+	node:         ^Monitor_Node,
+	disconnected: bool,
+}
+
+Global_Kind :: enum u8 {
+	Compositor,
+	Shm,
+	Seat,
+	Output,
+	Xdg_Wm_Base,
+	Decoration_Manager,
+	Data_Device_Manager,
+	Pointer_Constraints,
+	Relative_Pointer_Manager,
+	Pointer_Warp,
+	Activation,
+	Icon_Manager,
+	Xdg_Output_Manager,
+	Fractional_Scale_Manager,
+}
+
+Wl_Global_Entry :: struct {
+	name: u32,
+	kind: Global_Kind,
+}
+
 Wayland_Info :: struct {
 	wl_display:                  ^Wl_Display,
 	wl_registry:                 ^Wl_Registry,
@@ -1701,14 +1933,13 @@ Wayland_Info :: struct {
 	wl_data_source:              ^Wl_Data_Source,
 	wl_data_offer:               ^Wl_Data_Offer,
 	wl_pending_offer:            ^Wl_Data_Offer,
-	wl_pending_mimes:            [8]string,
+	wl_pending_mimes:            [16]string,
 	wl_pending_mime_count:       int,
-	wl_clip_mimes:               [8]string,
+	wl_clip_mimes:               [16]string,
 	wl_clip_mime_count:          int,
-	wl_dnd_mimes:                [8]string,
+	wl_dnd_mimes:                [16]string,
 	wl_dnd_mime_count:           int,
 	wl_selection:                Transfer_Data,
-	wl_clipboard_serial:         u32,
 	wl_dnd_offer:                ^Wl_Data_Offer,
 	wl_dnd_win:                  ^Window,
 	wl_dnd_serial:               u32,
@@ -1735,14 +1966,25 @@ Wayland_Info :: struct {
 	wl_pointer_constraints:      ^Zwp_Pointer_Constraints_V1,
 	wl_relative_pointer_manager: ^Zwp_Relative_Pointer_Manager_V1,
 	wl_relative_pointer:         ^Zwp_Relative_Pointer_V1,
+	wl_relative_win:             ^Window,
 	wl_pointer_warp:             ^Wp_Pointer_Warp_V1,
+	wl_touch:                    ^Wl_Touch,
+	wl_touches:                  [dynamic]Touch_Track,
+	wl_pointer_version:          u32,
+	wl_axis_cont:                [2]f32,
+	wl_axis_disc:                [2]i32,
+	wl_axis_src:                 [2]u32,
+	wl_fractional_manager:       ^Wp_Fractional_Scale_Manager_V1,
+	wl_globals:                  [dynamic]Wl_Global_Entry,
+	wl_seat_name:                u32,
+	wl_icon_sizes:               [dynamic]i32,
+	wl_libdecor_failed:          bool,
 	wl_activation:               ^Xdg_Activation_V1,
 	wl_activation_requests:      [dynamic]^Activation_Request,
 	wl_icon_manager:             ^Xdg_Toplevel_Icon_Manager_V1,
 	wl_xdg_output_manager:       ^Zxdg_Output_Manager_V1,
 	wl_cursor_theme:             ^Wl_Cursor_Theme,
 	wl_cursor_size:              i32,
-	wl_mouse_hidden:             bool,
 	wl_windows:                  map[^Wl_Surface]^Window,
 	wl_outputs:                  [dynamic]^Wayland_Output,
 	wl_event_wait_stop:          [2]posix.FD,
@@ -1760,9 +2002,19 @@ Wayland_Window :: struct {
 	wl_xdg_surface:    ^Xdg_Surface,
 	wl_xdg_toplevel:   ^Xdg_Toplevel,
 	wl_decoration:     ^Zxdg_Toplevel_Decoration,
+	wl_decoration_mode: u32,
 	wl_buffer:         ^Wl_Buffer,
 	wl_buffer_data:    [^]u8,
 	wl_buffer_size:    uint,
+	wl_buffer_b:       ^Wl_Buffer,
+	wl_buffer_b_data:  [^]u8,
+	wl_buffer_b_size:  uint,
+	wl_released:       [2]bool,
+	wl_active_b:       bool,
+	wl_slots:          [2]Wl_Buffer_Slot,
+	wl_frame_pending:  bool,
+	wl_pending_commit: bool,
+	wl_pending_idx:    bool,
 	wl_buffer_w:       i32,
 	wl_buffer_h:       i32,
 	wl_pending_w:      i32,
@@ -1774,9 +2026,18 @@ Wayland_Window :: struct {
 	wl_fullscreen:     bool,
 	wl_activated:      bool,
 	wl_minimized:      bool,
-	wl_x:              i32,
-	wl_y:              i32,
-	wl_serial:         u32,
+	wl_suspended:      bool,
+	wl_scale:          i32,
+	wl_pref_scale:     i32,
+	wl_frac_scale:     u32,
+	wl_scale_f:        f32,
+	wl_output:         ^Wl_Output,
+	wl_frac_obj:       ^Wp_Fractional_Scale_V1,
+	wl_expect_gl:      bool,
+	wl_wm_caps:        u32,
+	wl_wm_caps_set:    bool,
+	wl_bounds_w:       i32,
+	wl_bounds_h:       i32,
 	wl_locked_pointer: ^Zwp_Locked_Pointer_V1,
 	wl_icon:           ^Xdg_Toplevel_Icon_V1,
 	wl_icon_buffer:    ^Wl_Buffer,
@@ -1850,6 +2111,50 @@ Wl_Pointer_Listener :: struct {
 	axis_source:   proc "c" (data: rawptr, pointer: ^Wl_Pointer, source: u32),
 	axis_stop:     proc "c" (data: rawptr, pointer: ^Wl_Pointer, time: u32, axis: u32),
 	axis_discrete: proc "c" (data: rawptr, pointer: ^Wl_Pointer, axis: u32, discrete: i32),
+	axis_value:    proc "c" (
+		data: rawptr,
+		pointer: ^Wl_Pointer,
+		axis: u32,
+		value: i32,
+	),
+}
+
+Wl_Touch_Listener :: struct {
+	down:        proc "c" (
+		data: rawptr,
+		touch: ^Wl_Touch,
+		serial: u32,
+		time: u32,
+		surface: ^Wl_Surface,
+		id: i32,
+		x: i32,
+		y: i32,
+	),
+	up:          proc "c" (data: rawptr, touch: ^Wl_Touch, serial: u32, time: u32, id: i32),
+	motion:      proc "c" (data: rawptr, touch: ^Wl_Touch, time: u32, id: i32, x: i32, y: i32),
+	frame:       proc "c" (data: rawptr, touch: ^Wl_Touch),
+	cancel:      proc "c" (data: rawptr, touch: ^Wl_Touch),
+	shape:       proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, major: i32, minor: i32),
+	orientation: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, orientation: i32),
+}
+
+Wl_Surface_Listener :: struct {
+	enter:                     proc "c" (data: rawptr, surface: ^Wl_Surface, output: ^Wl_Output),
+	leave:                     proc "c" (data: rawptr, surface: ^Wl_Surface, output: ^Wl_Output),
+	preferred_buffer_scale:    proc "c" (data: rawptr, surface: ^Wl_Surface, factor: i32),
+	preferred_buffer_transform: proc "c" (data: rawptr, surface: ^Wl_Surface, transform: u32),
+}
+
+Wl_Buffer_Listener :: struct {
+	release: proc "c" (data: rawptr, buffer: ^Wl_Buffer),
+}
+
+Wl_Callback_Listener :: struct {
+	done: proc "c" (data: rawptr, callback: ^Wl_Callback, time: u32),
+}
+
+Wp_Fractional_Scale_Listener :: struct {
+	preferred_scale: proc "c" (data: rawptr, obj: ^Wp_Fractional_Scale_V1, scale: u32),
 }
 
 Wl_Keyboard_Listener :: struct {
@@ -1913,6 +2218,8 @@ Wl_Output_Listener :: struct {
 	),
 	done:     proc "c" (data: rawptr, output: ^Wl_Output),
 	scale:    proc "c" (data: rawptr, output: ^Wl_Output, factor: i32),
+	name:     proc "c" (data: rawptr, output: ^Wl_Output, name: cstring),
+	description: proc "c" (data: rawptr, output: ^Wl_Output, description: cstring),
 }
 
 Xdg_Wm_Base_Listener :: struct {
@@ -1931,6 +2238,16 @@ Xdg_Toplevel_Listener :: struct {
 		states: ^Wl_Array,
 	),
 	close:     proc "c" (data: rawptr, toplevel: ^Xdg_Toplevel),
+	configure_bounds: proc "c" (
+		data: rawptr,
+		toplevel: ^Xdg_Toplevel,
+		width, height: i32,
+	),
+	wm_capabilities: proc "c" (
+		data: rawptr,
+		toplevel: ^Xdg_Toplevel,
+		capabilities: ^Wl_Array,
+	),
 }
 
 Zxdg_Toplevel_Decoration_Listener :: struct {
@@ -2010,6 +2327,7 @@ Xdg_Toplevel_Icon_Manager_Listener :: struct {
 
 WL_SEAT_CAPABILITY_POINTER :: u32(1)
 WL_SEAT_CAPABILITY_KEYBOARD :: u32(2)
+WL_SEAT_CAPABILITY_TOUCH :: u32(4)
 
 WL_POINTER_BUTTON_STATE_RELEASED :: u32(0)
 WL_POINTER_BUTTON_STATE_PRESSED :: u32(1)
@@ -2024,7 +2342,14 @@ WL_SHM_FORMAT_XRGB8888 :: u32(1)
 
 XDG_TOPLEVEL_STATE_MAXIMIZED :: u32(1)
 XDG_TOPLEVEL_STATE_FULLSCREEN :: u32(2)
+XDG_TOPLEVEL_STATE_RESIZING :: u32(3)
 XDG_TOPLEVEL_STATE_ACTIVATED :: u32(4)
+XDG_TOPLEVEL_STATE_SUSPENDED :: u32(9)
+
+XDG_WM_CAPABILITY_WINDOW_MENU :: u32(1)
+XDG_WM_CAPABILITY_MAXIMIZE :: u32(2)
+XDG_WM_CAPABILITY_FULLSCREEN :: u32(3)
+XDG_WM_CAPABILITY_MINIMIZE :: u32(4)
 
 ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :: u32(1)
 ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE :: u32(2)
@@ -2061,6 +2386,8 @@ g_output_listener := Wl_Output_Listener {
 	mode     = output_mode,
 	done     = output_done,
 	scale    = output_scale,
+	name     = output_name,
+	description = output_description,
 }
 g_wm_base_listener := Xdg_Wm_Base_Listener {
 	ping = xdg_wm_base_ping,
@@ -2075,6 +2402,7 @@ g_pointer_listener := Wl_Pointer_Listener {
 	axis_source   = pointer_axis_source,
 	axis_stop     = pointer_axis_stop,
 	axis_discrete = pointer_axis_discrete,
+	axis_value    = pointer_axis_value,
 }
 g_keyboard_listener := Wl_Keyboard_Listener {
 	keymap      = keyboard_keymap,
@@ -2106,6 +2434,32 @@ g_xdg_surface_listener := Xdg_Surface_Listener {
 g_xdg_toplevel_listener := Xdg_Toplevel_Listener {
 	configure = xdg_toplevel_configure,
 	close     = xdg_toplevel_close,
+	configure_bounds = xdg_toplevel_configure_bounds,
+	wm_capabilities = xdg_toplevel_wm_capabilities,
+}
+g_touch_listener := Wl_Touch_Listener {
+	down        = touch_down,
+	up          = touch_up,
+	motion      = touch_motion,
+	frame       = touch_frame,
+	cancel      = touch_cancel,
+	shape       = touch_shape,
+	orientation = touch_orientation,
+}
+g_surface_listener := Wl_Surface_Listener {
+	enter                      = surface_enter,
+	leave                      = surface_leave,
+	preferred_buffer_scale     = surface_preferred_scale,
+	preferred_buffer_transform = surface_preferred_transform,
+}
+g_buffer_listener := Wl_Buffer_Listener {
+	release = buffer_release,
+}
+g_callback_listener := Wl_Callback_Listener {
+	done = frame_callback_done,
+}
+g_fractional_listener := Wp_Fractional_Scale_Listener {
+	preferred_scale = fractional_preferred_scale,
 }
 g_decoration_listener := Zxdg_Toplevel_Decoration_Listener {
 	configure = zxdg_toplevel_decoration_configure,
@@ -2163,9 +2517,46 @@ wl_window_by_surface :: proc(surface: ^Wl_Surface) -> ^Window {
 }
 
 @(private = "file")
-wl_window_focused :: proc() -> ^Window {
-	if info.platform.wl_focus_window != nil {return info.platform.wl_focus_window}
-	return info.root
+wl_apply_activated :: proc(win: ^Window, activated: bool) {
+	if win == nil {return}
+	p := &info.platform
+	ws := &win.src
+	changed := ws.wl_activated != activated
+	ws.wl_activated = activated
+	if activated {
+		p.wl_focus_window = win
+	} else if p.wl_focus_window == win {
+		p.wl_focus_window = nil
+	}
+	if changed {window_focus_callback(win, activated)}
+}
+
+@(private = "file")
+wl_pipe_cloexec :: proc(fds: ^[2]posix.FD) -> bool {
+	lfds: [2]linux.Fd
+	if linux.pipe2(&lfds, {.CLOEXEC}) != .NONE {return false}
+	fds[0] = posix.FD(lfds[0])
+	fds[1] = posix.FD(lfds[1])
+	return true
+}
+
+@(private = "file")
+wl_scale_int :: proc(win: ^Window) -> i32 {
+	if win == nil {return 1}
+	s := win.src.wl_scale
+	if s <= 0 {return 1}
+	return s
+}
+
+@(private = "file")
+wl_premultiply_bgra :: proc(row: []u8) {
+	for i := 0; i + 3 < len(row); i += 4 {
+		a := u32(row[i + 3])
+		if a == 255 {continue}
+		row[i + 0] = u8(u32(row[i + 0]) * a / 255)
+		row[i + 1] = u8(u32(row[i + 1]) * a / 255)
+		row[i + 2] = u8(u32(row[i + 2]) * a / 255)
+	}
 }
 
 @(private = "file")
@@ -2230,8 +2621,15 @@ wl_check_display_error :: proc(d: ^Wl_Display) -> bool {
 			"id:",
 			id,
 		)
+		debug_report(.Error, .Wayland, "Wayland display connection error")
+		if p.wl_windows != nil {
+			pairs := make([dynamic]Wl_Window_Pair, context.temp_allocator)
+			for surf, w in p.wl_windows {append(&pairs, Wl_Window_Pair{surf, w})}
+			for pr in pairs {
+				if p.wl_windows[pr.surface] == pr.win {window_close_callback(pr.win)}
+			}
+		}
 	}
-	debug_report(.Error, .Wayland, "Wayland display connection error")
 	return true
 }
 
@@ -2271,7 +2669,7 @@ wl_create_buffer :: proc(
 	if p.wl_shm == nil || w <= 0 || h <= 0 {return}
 	stride := w * 4
 	size = uint(stride * h)
-	fd, err := linux.memfd_create("wind-wl-shm", {})
+	fd, err := linux.memfd_create("wind-wl-shm", {.CLOEXEC})
 	if err != nil {return}
 	defer posix.close(posix.FD(fd))
 	if posix.ftruncate(posix.FD(fd), posix.off_t(size)) != .OK {return}
@@ -2299,42 +2697,316 @@ wl_destroy_buffer :: proc(buffer: ^Wl_Buffer, data: [^]u8, size: uint) {
 }
 
 @(private = "file")
-wl_ensure_window_buffer :: proc(win: ^Window, w, h: i32) {
+wl_buf_ptr :: proc(ws: ^Wayland_Window, idx: bool) -> ^Wl_Buffer {
+	return idx ? ws.wl_buffer_b : ws.wl_buffer
+}
+
+@(private = "file")
+wl_buf_data :: proc(ws: ^Wayland_Window, idx: bool) -> [^]u8 {
+	return idx ? ws.wl_buffer_b_data : ws.wl_buffer_data
+}
+
+@(private = "file")
+wl_buf_size :: proc(ws: ^Wayland_Window, idx: bool) -> uint {
+	return idx ? ws.wl_buffer_b_size : ws.wl_buffer_size
+}
+
+@(private = "file")
+wl_create_window_buffer :: proc(win: ^Window, idx: bool, bw, bh: i32) -> bool {
 	ws := &win.src
-	if w <= 0 || h <= 0 {return}
-	if ws.wl_buffer != nil && ws.wl_buffer_w == w && ws.wl_buffer_h == h {return}
-	if ws.wl_buffer != nil {
-		wl_destroy_buffer(ws.wl_buffer, ws.wl_buffer_data, ws.wl_buffer_size)
-		ws.wl_buffer = nil
-		ws.wl_buffer_data = nil
-	}
-	buf, data, size := wl_create_buffer(w, h, WL_SHM_FORMAT_ARGB8888)
-	if buf == nil {return}
-	ws.wl_buffer, ws.wl_buffer_data, ws.wl_buffer_size = buf, data, size
-	ws.wl_buffer_w, ws.wl_buffer_h = w, h
+	buf, data, size := wl_create_buffer(bw, bh, WL_SHM_FORMAT_ARGB8888)
+	if buf == nil {return false}
+	ws.wl_slots[idx ? 1 : 0] = {win = win, index = idx ? 1 : 0}
+	wl_proxy_add_listener(
+		as_proxy(buf),
+		rawptr(&g_buffer_listener),
+		rawptr(&ws.wl_slots[idx ? 1 : 0]),
+	)
 	// Paint an opaque dark background so the surface is visibly mapped.
-	for i := 0; i < int(w * h); i += 1 {
+	for i := 0; i < int(bw * bh); i += 1 {
 		data[i * 4 + 0] = 32
 		data[i * 4 + 1] = 32
 		data[i * 4 + 2] = 32
 		data[i * 4 + 3] = 255
 	}
+	if idx {
+		ws.wl_buffer_b, ws.wl_buffer_b_data, ws.wl_buffer_b_size = buf, data, size
+	} else {
+		ws.wl_buffer, ws.wl_buffer_data, ws.wl_buffer_size = buf, data, size
+	}
+	ws.wl_released[idx ? 1 : 0] = true
+	return true
+}
+
+@(private = "file")
+wl_destroy_window_buffer :: proc(win: ^Window, idx: bool) {
+	ws := &win.src
+	if idx {
+		if ws.wl_buffer_b != nil {
+			wl_destroy_buffer(ws.wl_buffer_b, ws.wl_buffer_b_data, ws.wl_buffer_b_size)
+			ws.wl_buffer_b = nil
+			ws.wl_buffer_b_data = nil
+			ws.wl_buffer_b_size = 0
+		}
+	} else if ws.wl_buffer != nil {
+		wl_destroy_buffer(ws.wl_buffer, ws.wl_buffer_data, ws.wl_buffer_size)
+		ws.wl_buffer = nil
+		ws.wl_buffer_data = nil
+		ws.wl_buffer_size = 0
+	}
+	ws.wl_released[idx ? 1 : 0] = true
+}
+
+@(private = "file")
+wl_ensure_window_buffer :: proc(win: ^Window, w, h: i32) {
+	ws := &win.src
+	if w <= 0 || h <= 0 {return}
+	scale := wl_scale_int(win)
+	bw, bh := w * scale, h * scale
+	if ws.wl_buffer != nil && ws.wl_buffer_w == bw && ws.wl_buffer_h == bh {return}
+	wl_destroy_window_buffer(win, false)
+	wl_destroy_window_buffer(win, true)
+	ws.wl_active_b = false
+	ws.wl_pending_commit = false
+	ws.wl_buffer_w, ws.wl_buffer_h = bw, bh
+	if !wl_create_window_buffer(win, false, bw, bh) {
+		ws.wl_buffer_w, ws.wl_buffer_h = 0, 0
+	}
+}
+
+@(private = "file")
+wl_acquire_write_buffer :: proc(win: ^Window) -> (data: [^]u8, idx: bool, ok: bool) {
+	ws := &win.src
+	act := ws.wl_active_b
+	if wl_buf_ptr(ws, act) != nil && ws.wl_released[act ? 1 : 0] {
+		return wl_buf_data(ws, act), act, true
+	}
+	other := !act
+	if wl_buf_ptr(ws, other) != nil && ws.wl_released[other ? 1 : 0] {
+		return wl_buf_data(ws, other), other, true
+	}
+	if wl_buf_ptr(ws, other) == nil && ws.wl_buffer_w > 0 {
+		if wl_create_window_buffer(win, other, ws.wl_buffer_w, ws.wl_buffer_h) {
+			return wl_buf_data(ws, other), other, true
+		}
+	}
+	return nil, act, false
+}
+
+@(private = "file")
+wl_commit_swb :: proc(win: ^Window, idx: bool) -> bool {
+	ws := &win.src
+	buf := wl_buf_ptr(ws, idx)
+	if ws.wl_surface == nil || buf == nil {return false}
+	if ws.wl_frame_pending || !ws.wl_released[idx ? 1 : 0] {
+		ws.wl_pending_commit = true
+		ws.wl_pending_idx = idx
+		return false
+	}
+	scale := wl_scale_int(win)
+	wl_surface_set_buffer_scale(ws.wl_surface, scale)
+	wl_surface_attach(ws.wl_surface, buf, 0, 0)
+	lw := ws.wl_buffer_w / scale
+	lh := ws.wl_buffer_h / scale
+	wl_surface_damage(ws.wl_surface, 0, 0, min(win.w, lw), min(win.h, lh))
+	wl_surface_commit(ws.wl_surface)
+	ws.wl_released[idx ? 1 : 0] = false
+	ws.wl_active_b = idx
+	ws.wl_hidden = false
+	ws.wl_mapped = true
+	cb := wl_surface_frame(ws.wl_surface)
+	if cb != nil {
+		wl_proxy_add_listener(as_proxy(cb), rawptr(&g_callback_listener), rawptr(win))
+		ws.wl_frame_pending = true
+	}
+	return true
 }
 
 @(private = "file")
 wl_window_commit_buffer :: proc(win: ^Window) {
 	ws := &win.src
-	if ws.wl_surface == nil || ws.wl_buffer == nil {return}
-	wl_surface_attach(ws.wl_surface, ws.wl_buffer, 0, 0)
-	wl_surface_damage(ws.wl_surface, 0, 0, ws.wl_buffer_w, ws.wl_buffer_h)
-	wl_surface_commit(ws.wl_surface)
-	ws.wl_hidden = false
-	ws.wl_mapped = true
+	if ws.wl_surface == nil || wl_buf_ptr(ws, ws.wl_active_b) == nil {return}
+	wl_commit_swb(win, ws.wl_active_b)
+}
+
+@(private = "file")
+wl_apply_scale :: proc(win: ^Window) {
+	ws := &win.src
+	if ws.wl_surface == nil {return}
+	scale := wl_scale_int(win)
+	if ew := wl_win_egl_window(win); ew != nil {
+		wl_egl_window_resize(ew, win.w * scale, win.h * scale, 0, 0)
+		return
+	}
+	if ws.gl_context != nil || ws.wl_expect_gl {return}
+	wl_ensure_window_buffer(win, win.w, win.h)
+	if ws.wl_mapped && !ws.wl_hidden {wl_window_commit_buffer(win)}
+}
+
+@(private = "file")
+wl_set_scale :: proc(win: ^Window, int_scale_in: i32, frac: f32) {
+	ws := &win.src
+	int_scale := max(int_scale_in, 1)
+	change_int := int_scale != ws.wl_scale
+	change_frac := frac > 0 && frac != ws.wl_scale_f
+	if !change_int && !change_frac {return}
+	ws.wl_scale = int_scale
+	if frac > 0 {ws.wl_scale_f = frac}
+	if change_frac || change_int {
+		sx := ws.wl_scale_f > 0 ? ws.wl_scale_f : f32(int_scale)
+		scale_updated_callback(win, sx, sx)
+	}
+	wl_apply_scale(win)
+}
+
+@(private = "file")
+buffer_release :: proc "c" (data: rawptr, buffer: ^Wl_Buffer) {
+	context = info.platform.wl_saved_context
+	slot := (^Wl_Buffer_Slot)(data)
+	if slot == nil || slot.win == nil {return}
+	win := slot.win
+	ws := &win.src
+	ws.wl_released[slot.index] = true
+	if ws.wl_pending_commit && ws.wl_pending_idx == (slot.index != 0) && !ws.wl_frame_pending {
+		ws.wl_pending_commit = false
+		wl_commit_swb(win, ws.wl_pending_idx)
+	}
+}
+
+@(private = "file")
+frame_callback_done :: proc "c" (data: rawptr, callback: ^Wl_Callback, time: u32) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil {return}
+	ws := &win.src
+	ws.wl_frame_pending = false
+	if ws.wl_pending_commit && ws.wl_released[ws.wl_pending_idx ? 1 : 0] {
+		ws.wl_pending_commit = false
+		wl_commit_swb(win, ws.wl_pending_idx)
+	}
+}
+
+@(private = "file")
+surface_enter :: proc "c" (data: rawptr, surface: ^Wl_Surface, output: ^Wl_Output) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil {return}
+	ws := &win.src
+	ws.wl_output = output
+	if ws.wl_pref_scale <= 0 && ws.wl_frac_scale == 0 && output != nil {
+		if o := wl_monitor_by_output(output); o != nil && o.scale > 0 {
+			wl_set_scale(win, o.scale, f32(o.scale))
+		}
+	}
+}
+
+@(private = "file")
+surface_leave :: proc "c" (data: rawptr, surface: ^Wl_Surface, output: ^Wl_Output) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil {return}
+	if win.src.wl_output == output {win.src.wl_output = nil}
+}
+
+@(private = "file")
+surface_preferred_scale :: proc "c" (data: rawptr, surface: ^Wl_Surface, factor: i32) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil || factor <= 0 {return}
+	win.src.wl_pref_scale = factor
+	frac := win.src.wl_scale_f
+	wl_set_scale(win, factor, frac)
+}
+
+@(private = "file")
+surface_preferred_transform :: proc "c" (data: rawptr, surface: ^Wl_Surface, transform: u32) {}
+
+@(private = "file")
+fractional_preferred_scale :: proc "c" (data: rawptr, obj: ^Wp_Fractional_Scale_V1, scale: u32) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil || scale == 0 {return}
+	ws := &win.src
+	ws.wl_frac_scale = scale
+	int_scale := ws.wl_pref_scale
+	if int_scale <= 0 {int_scale = i32((scale + 60) / 120)}
+	if int_scale <= 0 {int_scale = 1}
+	wl_set_scale(win, int_scale, f32(scale) / 120.0)
 }
 
 // ---------------------------------------------------------------------------
 // Registry / global listeners
 // ---------------------------------------------------------------------------
+
+@(private = "file")
+wl_track_global :: proc(name: u32, kind: Global_Kind) {
+	p := &info.platform
+	for e in p.wl_globals {
+		if e.name == name {return}
+	}
+	append(&p.wl_globals, Wl_Global_Entry{name = name, kind = kind})
+}
+
+@(private = "file")
+wl_untrack_global :: proc(name: u32) -> (kind: Global_Kind, found: bool) {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_globals) {
+		if p.wl_globals[i].name == name {
+			kind = p.wl_globals[i].kind
+			ordered_remove(&p.wl_globals, i)
+			return kind, true
+		}
+	}
+	return .Compositor, false
+}
+
+@(private = "file")
+wl_ensure_data_device :: proc() {
+	p := &info.platform
+	if p.wl_data_device != nil || p.wl_seat == nil || p.wl_data_device_manager == nil {return}
+	p.wl_data_device = wl_data_device_manager_get_data_device(p.wl_data_device_manager, p.wl_seat)
+	if p.wl_data_device != nil {
+		wl_proxy_add_listener(as_proxy(p.wl_data_device), rawptr(&g_data_device_listener), nil)
+	}
+}
+
+@(private = "file")
+wl_clear_seat_objects :: proc() {
+	p := &info.platform
+	if p.wl_relative_pointer != nil {
+		zwp_relative_pointer_destroy(p.wl_relative_pointer)
+		p.wl_relative_pointer = nil
+		p.wl_relative_win = nil
+	}
+	if p.wl_touch != nil {wl_proxy_destroy(as_proxy(p.wl_touch)); p.wl_touch = nil}
+	if p.wl_data_device != nil {wl_proxy_destroy(as_proxy(p.wl_data_device)); p.wl_data_device = nil}
+	if p.wl_pointer != nil {wl_proxy_destroy(as_proxy(p.wl_pointer)); p.wl_pointer = nil}
+	if p.wl_keyboard != nil {
+		if p.wl_focus_window != nil {window_focus_callback(p.wl_focus_window, false)}
+		wl_proxy_destroy(as_proxy(p.wl_keyboard))
+		p.wl_keyboard = nil
+		reset_key()
+	}
+	p.wl_pointer_inside = nil
+	p.wl_axis_cont = {}
+	p.wl_axis_disc = {}
+	clear(&p.wl_touches)
+}
+
+@(private = "file")
+wl_remove_output :: proc(out: ^Wayland_Output) {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_outputs) {
+		if p.wl_outputs[i] == out {ordered_remove(&p.wl_outputs, i); break}
+	}
+	for _, win in p.wl_windows {
+		if win.src.wl_output == out.proxy {win.src.wl_output = nil}
+	}
+	if out.xdg_output != nil {zxdg_output_destroy(out.xdg_output); out.xdg_output = nil}
+	if out.proxy != nil {wl_output_release(out.proxy); out.proxy = nil}
+	free(out)
+	wl_poll_monitors()
+}
 
 @(private = "file")
 registry_global :: proc "c" (
@@ -2350,56 +3022,82 @@ registry_global :: proc "c" (
 	switch iface {
 	case "wl_compositor":
 		p.wl_compositor = (^Wl_Compositor)(
-			wl_registry_bind(registry, name, &wl_compositor_interface, min(version, 4)),
+			wl_registry_bind(registry, name, &wl_compositor_interface, min(version, 6)),
 		)
+		wl_track_global(name, .Compositor)
 	case "wl_shm":
 		p.wl_shm = (^Wl_Shm)(
 			wl_registry_bind(registry, name, &wl_shm_interface, min(version, 1)),
 		)
 		wl_proxy_add_listener(as_proxy(p.wl_shm), rawptr(&g_shm_listener), nil)
+		wl_track_global(name, .Shm)
 	case "wl_seat":
+		if p.wl_seat != nil {
+			wl_clear_seat_objects()
+			wl_proxy_destroy(as_proxy(p.wl_seat))
+			p.wl_seat = nil
+		}
+		p.wl_seat_name = name
 		p.wl_seat = (^Wl_Seat)(
-			wl_registry_bind(registry, name, &wl_seat_interface, min(version, 5)),
+			wl_registry_bind(registry, name, &wl_seat_interface, min(version, 8)),
 		)
 		wl_proxy_add_listener(as_proxy(p.wl_seat), rawptr(&g_seat_listener), nil)
+		wl_track_global(name, .Seat)
+		wl_ensure_data_device()
 	case "wl_output":
 		out := new(Wayland_Output)
+		out.registry_name = name
 		out.proxy = (^Wl_Output)(
-			wl_registry_bind(registry, name, &wl_output_interface, min(version, 3)),
+			wl_registry_bind(registry, name, &wl_output_interface, min(version, 4)),
 		)
 		out.scale = 1
 		append(&p.wl_outputs, out)
 		wl_proxy_add_listener(as_proxy(out.proxy), rawptr(&g_output_listener), rawptr(out))
+		wl_track_global(name, .Output)
 		if p.wl_xdg_output_manager != nil {wl_setup_xdg_output(out)}
+		wl_poll_monitors()
 	case "xdg_wm_base":
 		p.wl_xdg_wm_base = (^Xdg_Wm_Base)(
-			wl_registry_bind(registry, name, &Xdg_Wm_Base_Interface, 1),
+			wl_registry_bind(registry, name, &Xdg_Wm_Base_Interface, min(version, 7)),
 		)
 		wl_proxy_add_listener(as_proxy(p.wl_xdg_wm_base), rawptr(&g_wm_base_listener), nil)
+		wl_track_global(name, .Xdg_Wm_Base)
 	case "zxdg_decoration_manager_v1":
 		p.wl_decoration_manager = (^Zxdg_Decoration_Manager)(
 			wl_registry_bind(registry, name, &Zxdg_Decoration_Manager_Interface, 1),
 		)
+		wl_track_global(name, .Decoration_Manager)
 	case "wl_data_device_manager":
 		p.wl_data_device_manager = (^Wl_Data_Device_Manager)(
 			wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1),
 		)
+		wl_track_global(name, .Data_Device_Manager)
+		wl_ensure_data_device()
 	case "zwp_pointer_constraints_v1":
 		p.wl_pointer_constraints = (^Zwp_Pointer_Constraints_V1)(
 			wl_registry_bind(registry, name, &Zwp_Pointer_Constraints_V1_Interface, 1),
 		)
+		wl_track_global(name, .Pointer_Constraints)
 	case "zwp_relative_pointer_manager_v1":
 		p.wl_relative_pointer_manager = (^Zwp_Relative_Pointer_Manager_V1)(
 			wl_registry_bind(registry, name, &Zwp_Relative_Pointer_Manager_V1_Interface, 1),
 		)
+		wl_track_global(name, .Relative_Pointer_Manager)
 	case "wp_pointer_warp_v1":
 		p.wl_pointer_warp = (^Wp_Pointer_Warp_V1)(
 			wl_registry_bind(registry, name, &Wp_Pointer_Warp_V1_Interface, 1),
 		)
+		wl_track_global(name, .Pointer_Warp)
+	case "wp_fractional_scale_manager_v1":
+		p.wl_fractional_manager = (^Wp_Fractional_Scale_Manager_V1)(
+			wl_registry_bind(registry, name, &Wp_Fractional_Scale_Manager_V1_Interface, 1),
+		)
+		wl_track_global(name, .Fractional_Scale_Manager)
 	case "xdg_activation_v1":
 		p.wl_activation = (^Xdg_Activation_V1)(
 			wl_registry_bind(registry, name, &Xdg_Activation_V1_Interface, 1),
 		)
+		wl_track_global(name, .Activation)
 	case "xdg_toplevel_icon_manager_v1":
 		p.wl_icon_manager = (^Xdg_Toplevel_Icon_Manager_V1)(
 			wl_registry_bind(registry, name, &Xdg_Toplevel_Icon_Manager_V1_Interface, 1),
@@ -2409,6 +3107,7 @@ registry_global :: proc "c" (
 			rawptr(&g_icon_manager_listener),
 			nil,
 		)
+		wl_track_global(name, .Icon_Manager)
 	case "zxdg_output_manager_v1":
 		p.wl_xdg_output_manager = (^Zxdg_Output_Manager_V1)(
 			wl_registry_bind(
@@ -2418,13 +3117,59 @@ registry_global :: proc "c" (
 				min(version, 3),
 			),
 		)
+		wl_track_global(name, .Xdg_Output_Manager)
 		for o in p.wl_outputs {wl_setup_xdg_output(o)}
 	case:
 	}
 }
 
 @(private = "file")
-registry_global_remove :: proc "c" (data: rawptr, registry: ^Wl_Registry, name: u32) {}
+registry_global_remove :: proc "c" (data: rawptr, registry: ^Wl_Registry, name: u32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	kind, found := wl_untrack_global(name)
+	if !found {
+		for o in p.wl_outputs {
+			if o.registry_name == name {wl_remove_output(o); return}
+		}
+		return
+	}
+	switch kind {
+	case .Output:
+		for o in p.wl_outputs {
+			if o.registry_name == name {wl_remove_output(o); return}
+		}
+	case .Seat:
+		wl_clear_seat_objects()
+		if p.wl_seat != nil {wl_proxy_destroy(as_proxy(p.wl_seat)); p.wl_seat = nil}
+		p.wl_seat_name = 0
+	case .Compositor:
+		p.wl_compositor = nil
+	case .Shm:
+		p.wl_shm = nil
+	case .Xdg_Wm_Base:
+		p.wl_xdg_wm_base = nil
+	case .Decoration_Manager:
+		p.wl_decoration_manager = nil
+	case .Data_Device_Manager:
+		p.wl_data_device_manager = nil
+	case .Pointer_Constraints:
+		p.wl_pointer_constraints = nil
+	case .Relative_Pointer_Manager:
+		p.wl_relative_pointer_manager = nil
+	case .Pointer_Warp:
+		p.wl_pointer_warp = nil
+	case .Activation:
+		p.wl_activation = nil
+	case .Icon_Manager:
+		p.wl_icon_manager = nil
+	case .Xdg_Output_Manager:
+		p.wl_xdg_output_manager = nil
+	case .Fractional_Scale_Manager:
+		p.wl_fractional_manager = nil
+	}
+	debug_report(.Warning, .Wayland, "Wayland global removed by compositor")
+}
 
 @(private = "file")
 shm_format :: proc "c" (data: rawptr, shm: ^Wl_Shm, format: u32) {}
@@ -2439,12 +3184,46 @@ seat_capabilities :: proc "c" (data: rawptr, seat: ^Wl_Seat, capabilities: u32) 
 	p := &info.platform
 	if (capabilities & WL_SEAT_CAPABILITY_POINTER) != 0 && p.wl_pointer == nil {
 		p.wl_pointer = wl_seat_get_pointer(seat)
+		p.wl_pointer_version = wl_proxy_get_version(as_proxy(p.wl_pointer))
 		wl_proxy_add_listener(as_proxy(p.wl_pointer), rawptr(&g_pointer_listener), nil)
+	}
+	if (capabilities & WL_SEAT_CAPABILITY_POINTER) == 0 && p.wl_pointer != nil {
+		if p.wl_relative_pointer != nil {
+			zwp_relative_pointer_destroy(p.wl_relative_pointer)
+			p.wl_relative_pointer = nil
+			p.wl_relative_win = nil
+		}
+		wl_proxy_destroy(as_proxy(p.wl_pointer))
+		p.wl_pointer = nil
+		p.wl_pointer_inside = nil
+		p.wl_axis_cont = {}
+		p.wl_axis_disc = {}
 	}
 	if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0 && p.wl_keyboard == nil {
 		p.wl_keyboard = wl_seat_get_keyboard(seat)
 		wl_proxy_add_listener(as_proxy(p.wl_keyboard), rawptr(&g_keyboard_listener), nil)
 	}
+	if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) == 0 && p.wl_keyboard != nil {
+		if p.wl_focus_window != nil {wl_apply_activated(p.wl_focus_window, false)}
+		wl_proxy_destroy(as_proxy(p.wl_keyboard))
+		p.wl_keyboard = nil
+		reset_key()
+	}
+	if (capabilities & WL_SEAT_CAPABILITY_TOUCH) != 0 && p.wl_touch == nil {
+		p.wl_touch = wl_seat_get_touch(seat)
+		if p.wl_touch != nil {
+			wl_proxy_add_listener(as_proxy(p.wl_touch), rawptr(&g_touch_listener), nil)
+		}
+	}
+	if (capabilities & WL_SEAT_CAPABILITY_TOUCH) == 0 && p.wl_touch != nil {
+		for t in p.wl_touches {
+			if t.win != nil {touch_callback(t.win, t.id, t.x, t.y, 0, .Cancel)}
+		}
+		clear(&p.wl_touches)
+		wl_proxy_destroy(as_proxy(p.wl_touch))
+		p.wl_touch = nil
+	}
+	wl_ensure_data_device()
 }
 
 @(private = "file")
@@ -2463,13 +3242,19 @@ pointer_enter :: proc "c" (
 	p := &info.platform
 	p.wl_pointer_serial = serial
 	p.wl_enter_serial = serial
+	p.wl_last_serial = serial
 	p.wl_pointer_x, p.wl_pointer_y = wl_fixed_to_f32(sx), wl_fixed_to_f32(sy)
 	win := wl_window_by_surface(surface)
 	if win != nil {
-		p.wl_focus_window = win
 		p.wl_pointer_inside = win
 		mouse_notify_callback(win, i32(p.wl_pointer_x), i32(p.wl_pointer_y), true)
-		wl_apply_cursor(win)
+		if .HideMouse in win.internal.flags {
+			wl_pointer_set_cursor(pointer, serial, nil, 0, 0)
+		} else if win.internal.mouse != nil {
+			wl_set_cursor(win, (^Wayland_Mouse)(uintptr(win.internal.mouse^)))
+		} else {
+			wl_apply_cursor(win)
+		}
 	}
 }
 
@@ -2484,11 +3269,12 @@ pointer_leave :: proc "c" (
 	p := &info.platform
 	win := wl_window_by_surface(surface)
 	if win != nil {mouse_notify_callback(win, i32(p.wl_pointer_x), i32(p.wl_pointer_y), false)}
-	if p.wl_focus_window == win {p.wl_focus_window = nil}
 	if p.wl_pointer_inside != nil &&
 	   (surface == nil || p.wl_pointer_inside.src.wl_surface == surface) {
 		p.wl_pointer_inside = nil
 	}
+	p.wl_axis_cont = {}
+	p.wl_axis_disc = {}
 }
 
 @(private = "file")
@@ -2496,7 +3282,7 @@ pointer_motion :: proc "c" (data: rawptr, pointer: ^Wl_Pointer, time: u32, sx: i
 	context = info.platform.wl_saved_context
 	p := &info.platform
 	p.wl_pointer_x, p.wl_pointer_y = wl_fixed_to_f32(sx), wl_fixed_to_f32(sy)
-	win := p.wl_focus_window
+	win := p.wl_pointer_inside
 	if win == nil {return}
 	mouse_motion_callback(win, i32(p.wl_pointer_x), i32(p.wl_pointer_y))
 }
@@ -2513,7 +3299,7 @@ pointer_button :: proc "c" (
 	context = info.platform.wl_saved_context
 	p := &info.platform
 	p.wl_last_serial = serial
-	win := p.wl_focus_window
+	win := p.wl_pointer_inside
 	if win == nil {return}
 	pressed := state == WL_POINTER_BUTTON_STATE_PRESSED
 	value: Mouse_Button
@@ -2535,6 +3321,34 @@ pointer_button :: proc "c" (
 }
 
 @(private = "file")
+wl_axis_flush :: proc(win: ^Window) {
+	if win == nil {return}
+	p := &info.platform
+	dy: f32 = p.wl_axis_disc[0] != 0 ? -f32(p.wl_axis_disc[0]) : -p.wl_axis_cont[0] / 120.0
+	dx: f32 = p.wl_axis_disc[1] != 0 ? f32(p.wl_axis_disc[1]) : p.wl_axis_cont[1] / 120.0
+	p.wl_axis_cont = {}
+	p.wl_axis_disc = {}
+	if dx != 0 || dy != 0 {mouse_scroll_callback(win, dx, dy)}
+}
+
+@(private = "file")
+wl_axis_add :: proc(axis: u32, value: i32) {
+	p := &info.platform
+	win := p.wl_pointer_inside
+	if win == nil || axis > 1 {return}
+	v := wl_fixed_to_f32(value)
+	if p.wl_pointer_version >= 5 {
+		p.wl_axis_cont[axis] += v
+		return
+	}
+	if axis == 0 {
+		mouse_scroll_callback(win, 0, -v / 120.0)
+	} else {
+		mouse_scroll_callback(win, v / 120.0, 0)
+	}
+}
+
+@(private = "file")
 pointer_axis :: proc "c" (
 	data: rawptr,
 	pointer: ^Wl_Pointer,
@@ -2543,31 +3357,124 @@ pointer_axis :: proc "c" (
 	value: i32,
 ) {
 	context = info.platform.wl_saved_context
-	p := &info.platform
-	win := p.wl_focus_window
-	if win == nil {return}
-	v := wl_fixed_to_f32(value)
-	// Wayland's positive vertical axis points down; wind/X11 use up = +1.
-	if axis == 0 {
-		mouse_scroll_callback(win, 0, -v)
-	} else {
-		mouse_scroll_callback(win, v, 0)
-	}
+	wl_axis_add(axis, value)
 }
 
 @(private = "file")
-pointer_frame :: proc "c" (data: rawptr, pointer: ^Wl_Pointer) {}
+pointer_axis_value :: proc "c" (
+	data: rawptr,
+	pointer: ^Wl_Pointer,
+	axis: u32,
+	value: i32,
+) {
+	context = info.platform.wl_saved_context
+	wl_axis_add(axis, value)
+}
+
 @(private = "file")
-pointer_axis_source :: proc "c" (data: rawptr, pointer: ^Wl_Pointer, source: u32) {}
+pointer_frame :: proc "c" (data: rawptr, pointer: ^Wl_Pointer) {
+	context = info.platform.wl_saved_context
+	wl_axis_flush(info.platform.wl_pointer_inside)
+}
 @(private = "file")
-pointer_axis_stop :: proc "c" (data: rawptr, pointer: ^Wl_Pointer, time: u32, axis: u32) {}
+pointer_axis_source :: proc "c" (data: rawptr, pointer: ^Wl_Pointer, source: u32) {
+	context = info.platform.wl_saved_context
+	info.platform.wl_axis_src = {source, source}
+}
+@(private = "file")
+pointer_axis_stop :: proc "c" (data: rawptr, pointer: ^Wl_Pointer, time: u32, axis: u32) {
+	context = info.platform.wl_saved_context
+	if axis <= 1 {info.platform.wl_axis_cont[axis] = 0}
+}
 @(private = "file")
 pointer_axis_discrete :: proc "c" (
 	data: rawptr,
 	pointer: ^Wl_Pointer,
 	axis: u32,
 	discrete: i32,
-) {}
+) {
+	context = info.platform.wl_saved_context
+	if axis <= 1 {info.platform.wl_axis_disc[axis] += discrete}
+}
+
+// ---------------------------------------------------------------------------
+// Touch listeners
+// ---------------------------------------------------------------------------
+
+@(private = "file")
+wl_touch_find :: proc(id: i32) -> int {
+	p := &info.platform
+	for i in 0 ..< len(p.wl_touches) {
+		if p.wl_touches[i].id == u32(id) {return i}
+	}
+	return -1
+}
+
+@(private = "file")
+touch_down :: proc "c" (
+	data: rawptr,
+	touch: ^Wl_Touch,
+	serial: u32,
+	time: u32,
+	surface: ^Wl_Surface,
+	id: i32,
+	x: i32,
+	y: i32,
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	win := wl_window_by_surface(surface)
+	if win == nil {return}
+	xi, yi := i32(wl_fixed_to_f32(x)), i32(wl_fixed_to_f32(y))
+	if idx := wl_touch_find(id); idx >= 0 {
+		p.wl_touches[idx] = {id = u32(id), win = win, x = xi, y = yi}
+	} else {
+		append(&p.wl_touches, Touch_Track{id = u32(id), win = win, x = xi, y = yi})
+	}
+	touch_callback(win, u32(id), xi, yi, 1, .Down)
+}
+
+@(private = "file")
+touch_up :: proc "c" (data: rawptr, touch: ^Wl_Touch, serial: u32, time: u32, id: i32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_touch_find(id)
+	if idx < 0 {return}
+	t := p.wl_touches[idx]
+	ordered_remove(&p.wl_touches, idx)
+	if t.win != nil {touch_callback(t.win, t.id, t.x, t.y, 0, .Up)}
+}
+
+@(private = "file")
+touch_motion :: proc "c" (data: rawptr, touch: ^Wl_Touch, time: u32, id: i32, x: i32, y: i32) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	idx := wl_touch_find(id)
+	if idx < 0 {return}
+	xi, yi := i32(wl_fixed_to_f32(x)), i32(wl_fixed_to_f32(y))
+	p.wl_touches[idx].x, p.wl_touches[idx].y = xi, yi
+	win := p.wl_touches[idx].win
+	if win != nil {touch_callback(win, u32(id), xi, yi, 1, .Move)}
+}
+
+@(private = "file")
+touch_frame :: proc "c" (data: rawptr, touch: ^Wl_Touch) {}
+
+@(private = "file")
+touch_cancel :: proc "c" (data: rawptr, touch: ^Wl_Touch) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	for t in p.wl_touches {
+		if t.win != nil {touch_callback(t.win, t.id, t.x, t.y, 0, .Cancel)}
+	}
+	clear(&p.wl_touches)
+}
+
+@(private = "file")
+touch_shape :: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, major: i32, minor: i32) {}
+
+@(private = "file")
+touch_orientation :: proc "c" (data: rawptr, touch: ^Wl_Touch, id: i32, orientation: i32) {}
 
 @(private = "file")
 keyboard_keymap :: proc "c" (
@@ -2592,7 +3499,7 @@ keyboard_keymap :: proc "c" (
 	if p.wl_keymap_data != nil {posix.munmap(p.wl_keymap_data, c.size_t(p.wl_keymap_size))}
 
 	p.wl_keymap_data, p.wl_keymap_size = mapping, uint(size)
-	if p.wl_xkb_context == nil {
+	if p.wl_xkb_context == nil && xkb_context_new != nil {
 		p.wl_xkb_context = xkb_context_new(XKB_CONTEXT_NO_FLAGS)
 	}
 	if p.wl_xkb_context == nil {return}
@@ -2618,8 +3525,15 @@ keyboard_enter :: proc "c" (
 	p.wl_last_serial = serial
 	win := wl_window_by_surface(surface)
 	if win != nil {
-		p.wl_focus_window = win
-		window_focus_callback(win, true)
+		if keys != nil && keys.data != nil {
+			count := int(keys.size / 4)
+			vals := ([^]u32)(keys.data)
+			for i in 0 ..< count {
+				k := key_from_api(vals[i] + 8)
+				info.keyboard[u16(k) % KEY_FINAL].current = true
+			}
+		}
+		wl_apply_activated(win, true)
 	}
 }
 
@@ -2634,8 +3548,8 @@ keyboard_leave :: proc "c" (
 	p := &info.platform
 	p.wl_last_serial = serial
 	win := wl_window_by_surface(surface)
-	if win != nil {window_focus_callback(win, false)}
-	if p.wl_focus_window == win {p.wl_focus_window = nil}
+	if win != nil {wl_apply_activated(win, false)}
+	reset_key()
 }
 
 @(private = "file")
@@ -2653,8 +3567,6 @@ keyboard_key :: proc "c" (
 	win := p.wl_focus_window
 	if win == nil {return}
 	pressed := state == WL_KEYBOARD_KEY_STATE_PRESSED
-	if pressed && .Key_Pressed not_in win.internal.enabled_events {return}
-	if !pressed && .Key_Released not_in win.internal.enabled_events {return}
 
 	k := key_from_api(key + 8)
 	repeat := p.wl_xkb_state != nil && info.keyboard[u16(k) % KEY_FINAL].current && pressed
@@ -2762,6 +3674,21 @@ output_scale :: proc "c" (data: rawptr, output: ^Wl_Output, factor: i32) {
 }
 
 @(private = "file")
+output_name :: proc "c" (data: rawptr, output: ^Wl_Output, name: cstring) {
+	context = info.platform.wl_saved_context
+	o := (^Wayland_Output)(data)
+	if o == nil || name == nil {return}
+	str := string(name)
+	n := min(len(str), len(o.name) - 1)
+	for i in 0 ..< n {o.name[i] = u8(str[i])}
+	o.name[n] = 0
+	o.name_len = n
+}
+
+@(private = "file")
+output_description :: proc "c" (data: rawptr, output: ^Wl_Output, description: cstring) {}
+
+@(private = "file")
 wl_setup_xdg_output :: proc(o: ^Wayland_Output) {
 	p := &info.platform
 	if p.wl_xdg_output_manager == nil || o == nil || o.xdg_output != nil {return}
@@ -2804,7 +3731,11 @@ xdg_output_logical_size :: proc "c" (
 }
 
 @(private = "file")
-xdg_output_done :: proc "c" (data: rawptr, output: ^Zxdg_Output_V1) {}
+xdg_output_done :: proc "c" (data: rawptr, output: ^Zxdg_Output_V1) {
+	context = info.platform.wl_saved_context
+	o := (^Wayland_Output)(data)
+	if o != nil {o.xdg_done = true}
+}
 
 @(private = "file")
 xdg_output_name :: proc "c" (data: rawptr, output: ^Zxdg_Output_V1, name: cstring) {
@@ -2852,8 +3783,9 @@ relative_pointer_motion :: proc "c" (
 ) {
 	context = info.platform.wl_saved_context
 	p := &info.platform
-	win := p.wl_focus_window
-	if win == nil {win = info.root}
+	win := (^Window)(data)
+	if win == nil {win = p.wl_pointer_inside}
+	if win == nil {win = p.wl_relative_win}
 	if win == nil {return}
 	vx, vy := wl_fixed_to_f32(dx), wl_fixed_to_f32(dy)
 	info.vector_x, info.vector_y = vx, vy
@@ -2875,6 +3807,13 @@ activation_token_done :: proc "c" (
 	}
 	if req.token != nil {xdg_activation_token_destroy(req.token); req.token = nil}
 	req.done = true
+	for i in 0 ..< len(p.wl_activation_requests) {
+		if p.wl_activation_requests[i] == req {
+			ordered_remove(&p.wl_activation_requests, i)
+			break
+		}
+	}
+	free(req)
 }
 
 @(private = "file")
@@ -2890,7 +3829,9 @@ wl_request_activation :: proc(win: ^Window) {
 		rawptr(&g_activation_token_listener),
 		rawptr(req),
 	)
-	xdg_activation_token_set_serial(req.token, p.wl_last_serial, p.wl_seat)
+	if p.wl_seat != nil {
+		xdg_activation_token_set_serial(req.token, p.wl_last_serial, p.wl_seat)
+	}
 	app_id := strings.clone_to_cstring(p.class_name, context.temp_allocator)
 	xdg_activation_token_set_app_id(req.token, app_id)
 	xdg_activation_token_set_surface(req.token, req.surface)
@@ -2906,9 +3847,16 @@ wl_request_activation :: proc(win: ^Window) {
 wl_libdecor_init :: proc() -> bool {
 	p := &info.platform
 	if p.wl_libdecor != nil {return true}
-	if !libdecor_load() {return false}
+	if p.wl_libdecor_failed {return false}
+	if !libdecor_load() {
+		p.wl_libdecor_failed = true
+		debug_report(.Warning, .Platform, "libdecor not available; falling back to server decorations")
+		return false
+	}
 	p.wl_libdecor = libdecor_new(p.wl_display, &g_libdecor_interface)
 	if p.wl_libdecor == nil {
+		p.wl_libdecor_failed = true
+		debug_report(.Warning, .Platform, "libdecor rejected this compositor; falling back")
 		libdecor_unload()
 		return false
 	}
@@ -2965,9 +3913,11 @@ libdecor_frame_configure :: proc "c" (
 		}
 	}
 
-	if ws.gl_context != nil && ws.gl_context.wl_egl_window != nil {
-		wl_egl_window_resize(ws.gl_context.wl_egl_window, width, height, 0, 0)
+	scale := wl_scale_int(win)
+	if ew := wl_win_egl_window(win); ew != nil {
+		wl_egl_window_resize(ew, width * scale, height * scale, 0, 0)
 	}
+	if ws.gl_context != nil {ws.wl_mapped = true}
 
 	if libdecor_state_new != nil && libdecor_frame_commit != nil {
 		state := libdecor_state_new(width, height)
@@ -2977,18 +3927,34 @@ libdecor_frame_configure :: proc "c" (
 		}
 	}
 
+	old_maximized, old_minimized := ws.wl_maximized, ws.wl_minimized
+	ws.wl_maximized, ws.wl_fullscreen = maximized, fullscreen
+	if suspended {
+		ws.wl_suspended = true
+		ws.wl_minimized = true
+	} else if ws.wl_suspended {
+		ws.wl_suspended = false
+		ws.wl_minimized = false
+	}
+	ws.wl_configured = true
+
 	if win.w != width || win.h != height {
 		win.w, win.h = width, height
 		ws.wl_pending_w, ws.wl_pending_h = width, height
 		window_resized_callback(win, width, height)
 	}
 
-	if maximized != ws.wl_maximized {
-		if maximized {window_maximized_callback(win, win.x, win.y, win.w, win.h)} else {window_restored_callback(win, win.x, win.y, win.w, win.h)}
+	if maximized && !old_maximized {
+		window_maximized_callback(win, win.x, win.y, win.w, win.h)
+	} else if !maximized && old_maximized {
+		window_restored_callback(win, win.x, win.y, win.w, win.h)
 	}
-	ws.wl_maximized, ws.wl_fullscreen, ws.wl_activated = maximized, fullscreen, activated
-	ws.wl_minimized = suspended
-	ws.wl_configured = true
+	if ws.wl_minimized && !old_minimized {
+		window_minimized_callback(win)
+	} else if !ws.wl_minimized && old_minimized && maximized == old_maximized {
+		window_restored_callback(win, win.x, win.y, win.w, win.h)
+	}
+	wl_apply_activated(win, activated)
 }
 
 @(private = "file")
@@ -3018,7 +3984,14 @@ icon_manager_size :: proc "c" (
 	data: rawptr,
 	manager: ^Xdg_Toplevel_Icon_Manager_V1,
 	size: i32,
-) {}
+) {
+	context = info.platform.wl_saved_context
+	p := &info.platform
+	for s in p.wl_icon_sizes {
+		if s == size {return}
+	}
+	append(&p.wl_icon_sizes, size)
+}
 @(private = "file")
 icon_manager_done :: proc "c" (data: rawptr, manager: ^Xdg_Toplevel_Icon_Manager_V1) {}
 
@@ -3040,21 +4013,26 @@ xdg_surface_configure :: proc "c" (data: rawptr, surface: ^Xdg_Surface, serial: 
 	ws := &win.src
 	ws.wl_configured = true
 	xdg_surface_ack_configure(surface, serial)
+	size_changed := false
 	if ws.wl_pending_w > 0 && ws.wl_pending_h > 0 {
 		if ws.wl_pending_w != win.w || ws.wl_pending_h != win.h {
 			win.w, win.h = ws.wl_pending_w, ws.wl_pending_h
-			if ws.gl_context != nil && ws.gl_context.wl_egl_window != nil {
-				wl_egl_window_resize(ws.gl_context.wl_egl_window, win.w, win.h, 0, 0)
+			size_changed = true
+			scale := wl_scale_int(win)
+			if ew := wl_win_egl_window(win); ew != nil {
+				wl_egl_window_resize(ew, win.w * scale, win.h * scale, 0, 0)
 			}
-			wl_ensure_window_buffer(win, win.w, win.h)
-			window_resized_callback(win, win.w, win.h)
 		}
 	}
-	if !ws.wl_mapped && !ws.wl_hidden && ws.gl_context == nil {
+	if ws.gl_context == nil && !ws.wl_expect_gl {
 		wl_ensure_window_buffer(win, win.w, win.h)
-		wl_window_commit_buffer(win)
 	}
+	if ws.gl_context != nil {ws.wl_mapped = true}
 	xdg_surface_set_window_geometry(surface, 0, 0, win.w, win.h)
+	if size_changed {window_resized_callback(win, win.w, win.h)}
+	if ws.gl_context == nil && !ws.wl_expect_gl && !ws.wl_hidden {
+		if !ws.wl_mapped || size_changed {wl_window_commit_buffer(win)}
+	}
 }
 
 @(private = "file")
@@ -3069,7 +4047,7 @@ xdg_toplevel_configure :: proc "c" (
 	if win == nil {return}
 	ws := &win.src
 	ws.wl_pending_w, ws.wl_pending_h = width, height
-	maximized, fullscreen, activated := false, false, false
+	maximized, fullscreen, activated, suspended := false, false, false, false
 	if states != nil && states.data != nil {
 		count := int(states.size / 4)
 		vals := ([^]u32)(states.data)
@@ -3081,16 +4059,73 @@ xdg_toplevel_configure :: proc "c" (
 				fullscreen = true
 			case XDG_TOPLEVEL_STATE_ACTIVATED:
 				activated = true
+			case XDG_TOPLEVEL_STATE_SUSPENDED:
+				suspended = true
 			}
 		}
 	}
-	if maximized && !ws.wl_maximized {
+	old_maximized, old_minimized := ws.wl_maximized, ws.wl_minimized
+	ws.wl_maximized, ws.wl_fullscreen = maximized, fullscreen
+	if suspended {
+		ws.wl_suspended = true
+		ws.wl_minimized = true
+	} else if ws.wl_suspended {
+		ws.wl_suspended = false
+		ws.wl_minimized = false
+	}
+	if maximized && !old_maximized {
 		window_maximized_callback(win, win.x, win.y, win.w, win.h)
-	} else if !maximized && ws.wl_maximized {
+	} else if !maximized && old_maximized {
 		window_restored_callback(win, win.x, win.y, win.w, win.h)
 	}
-	ws.wl_maximized, ws.wl_fullscreen, ws.wl_activated = maximized, fullscreen, activated
-	if activated {ws.wl_minimized = false}
+	if ws.wl_minimized && !old_minimized {
+		window_minimized_callback(win)
+	} else if !ws.wl_minimized && old_minimized && maximized == old_maximized {
+		window_restored_callback(win, win.x, win.y, win.w, win.h)
+	}
+	wl_apply_activated(win, activated)
+}
+
+@(private = "file")
+xdg_toplevel_configure_bounds :: proc "c" (
+	data: rawptr,
+	toplevel: ^Xdg_Toplevel,
+	width, height: i32,
+) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil {return}
+	win.src.wl_bounds_w, win.src.wl_bounds_h = width, height
+}
+
+@(private = "file")
+xdg_toplevel_wm_capabilities :: proc "c" (
+	data: rawptr,
+	toplevel: ^Xdg_Toplevel,
+	capabilities: ^Wl_Array,
+) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win == nil {return}
+	caps: u32 = 0
+	if capabilities != nil && capabilities.data != nil {
+		count := int(capabilities.size / 4)
+		vals := ([^]u32)(capabilities.data)
+		for i in 0 ..< count {
+			switch vals[i] {
+			case XDG_WM_CAPABILITY_WINDOW_MENU:
+				caps |= 1 << 0
+			case XDG_WM_CAPABILITY_MAXIMIZE:
+				caps |= 1 << 1
+			case XDG_WM_CAPABILITY_FULLSCREEN:
+				caps |= 1 << 2
+			case XDG_WM_CAPABILITY_MINIMIZE:
+				caps |= 1 << 3
+			}
+		}
+	}
+	win.src.wl_wm_caps = caps
+	win.src.wl_wm_caps_set = true
 }
 
 @(private = "file")
@@ -3105,19 +4140,41 @@ zxdg_toplevel_decoration_configure :: proc "c" (
 	data: rawptr,
 	dec: ^Zxdg_Toplevel_Decoration,
 	mode: u32,
-) {}
+) {
+	context = info.platform.wl_saved_context
+	win := (^Window)(data)
+	if win != nil {win.src.wl_decoration_mode = mode}
+}
 
 // ---------------------------------------------------------------------------
 // Clipboard listeners
 // ---------------------------------------------------------------------------
 
 @(private = "file")
-wl_take_pending_mimes :: proc(dst: []string) -> int {
+wl_clear_mimes :: proc(mimes: []string, count: ^int) {
+	for i in 0 ..< count^ {delete(mimes[i])}
+	count^ = 0
+}
+
+@(private = "file")
+wl_take_pending_mimes :: proc(dst: []string, dst_count: ^int) -> int {
 	p := &info.platform
+	wl_clear_mimes(dst, dst_count)
 	n := min(p.wl_pending_mime_count, len(dst))
 	for i in 0 ..< n {dst[i] = p.wl_pending_mimes[i]}
+	dst_count^ = n
+	for i := n; i < p.wl_pending_mime_count; i += 1 {delete(p.wl_pending_mimes[i])}
 	p.wl_pending_mime_count = 0
 	return n
+}
+
+@(private = "file")
+wl_window_alive :: proc(win: ^Window) -> bool {
+	if win == nil {return false}
+	for _, w in info.platform.wl_windows {
+		if w == win {return true}
+	}
+	return false
 }
 
 @(private = "file")
@@ -3145,7 +4202,7 @@ wl_mime_to_type :: proc(mimes: []string, count: int) -> (Transfer_Type, int) {
 wl_receive_offer :: proc(offer: ^Wl_Data_Offer, mime: cstring, serial: u32) -> []u8 {
 	p := &info.platform
 	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK {return nil}
+	if !wl_pipe_cloexec(&fds) {return nil}
 	wl_data_offer_accept(offer, serial, mime)
 	wl_data_offer_receive(offer, mime, i32(fds[1]))
 	wl_flush(p.wl_display)
@@ -3153,14 +4210,27 @@ wl_receive_offer :: proc(offer: ^Wl_Data_Offer, mime: cstring, serial: u32) -> [
 
 	out := make([dynamic]u8, context.temp_allocator)
 	buf: [4096]u8
-	for {
+	deadline := wl_time_ns() + 5_000_000_000
+	for wl_time_ns() < deadline {
 		pfd := posix.pollfd {
 			fd     = fds[0],
 			events = {.IN},
 		}
-		if posix.poll(&pfd, 1, 1000) <= 0 {break}
+		r := posix.poll(&pfd, 1, 100)
+		if r < 0 {
+			if posix.errno() == .EINTR {continue}
+			break
+		}
+		if r == 0 {
+			wl_dispatch_pending(p.wl_display)
+			continue
+		}
 		n := posix.read(fds[0], &buf[0], len(buf))
-		if n <= 0 {break}
+		if n < 0 {
+			if posix.errno() == .EINTR || posix.errno() == .EAGAIN {continue}
+			break
+		}
+		if n == 0 {break}
 		append(&out, ..buf[:int(n)])
 	}
 	posix.close(fds[0])
@@ -3184,12 +4254,15 @@ data_source_target :: proc "c" (data: rawptr, source: ^Wl_Data_Source, mime: cst
 data_source_send :: proc "c" (data: rawptr, source: ^Wl_Data_Source, mime: cstring, fd: i32) {
 	context = info.platform.wl_saved_context
 	p := &info.platform
-	if len(p.wl_selection.data) > 0 {
-		posix.write(
-			posix.FD(fd),
-			raw_data(p.wl_selection.data),
-			uint(len(p.wl_selection.data)),
-		)
+	data := p.wl_selection.data
+	for len(data) > 0 {
+		n := posix.write(posix.FD(fd), raw_data(data), uint(len(data)))
+		if n < 0 {
+			if posix.errno() == .EINTR {continue}
+			break
+		}
+		if n == 0 {break}
+		data = data[int(n):]
 	}
 	posix.close(posix.FD(fd))
 }
@@ -3210,8 +4283,14 @@ data_device_data_offer :: proc "c" (
 	context = info.platform.wl_saved_context
 	p := &info.platform
 	if offer == nil {return}
+	if p.wl_pending_offer != nil &&
+	   p.wl_pending_offer != offer &&
+	   p.wl_pending_offer != p.wl_data_offer &&
+	   p.wl_pending_offer != p.wl_dnd_offer {
+		wl_data_offer_destroy(p.wl_pending_offer)
+	}
+	wl_clear_mimes(p.wl_pending_mimes[:], &p.wl_pending_mime_count)
 	p.wl_pending_offer = offer
-	p.wl_pending_mime_count = 0
 	wl_proxy_add_listener(as_proxy(offer), rawptr(&g_data_offer_listener), nil)
 }
 
@@ -3231,16 +4310,16 @@ data_device_enter :: proc "c" (
 		if p.wl_data_offer == p.wl_dnd_offer {p.wl_data_offer = nil}
 		wl_data_offer_destroy(p.wl_dnd_offer)
 	}
-	if p.wl_pending_offer == offer {p.wl_pending_offer = nil}
+	wl_clear_mimes(p.wl_dnd_mimes[:], &p.wl_dnd_mime_count)
 	p.wl_dnd_offer = offer
 	p.wl_dnd_win = wl_window_by_surface(surface)
 	p.wl_dnd_serial = serial
 	p.wl_dnd_x, p.wl_dnd_y = x, y
-	p.wl_dnd_mime_count = 0
 	p.wl_dnd_type = .None
 	p.wl_dnd_mime = ""
 	if offer != nil && offer == p.wl_pending_offer {
-		p.wl_dnd_mime_count = wl_take_pending_mimes(p.wl_dnd_mimes[:])
+		p.wl_pending_offer = nil
+		p.wl_dnd_mime_count = wl_take_pending_mimes(p.wl_dnd_mimes[:], &p.wl_dnd_mime_count)
 		type, index := wl_mime_to_type(p.wl_dnd_mimes[:], p.wl_dnd_mime_count)
 		p.wl_dnd_type = type
 		if index >= 0 {
@@ -3269,7 +4348,7 @@ data_device_leave :: proc "c" (data: rawptr, device: ^Wl_Data_Device) {
 	}
 	p.wl_dnd_win = nil
 	p.wl_dnd_mime = ""
-	p.wl_dnd_mime_count = 0
+	wl_clear_mimes(p.wl_dnd_mimes[:], &p.wl_dnd_mime_count)
 }
 
 @(private = "file")
@@ -3332,17 +4411,18 @@ data_device_drop :: proc "c" (data: rawptr, device: ^Wl_Data_Device) {
 	context = info.platform.wl_saved_context
 	p := &info.platform
 	if p.wl_dnd_offer == nil || p.wl_dnd_win == nil || p.wl_dnd_mime == "" {return}
+	win, offer, dtype := p.wl_dnd_win, p.wl_dnd_offer, p.wl_dnd_type
 	mime := strings.clone_to_cstring(p.wl_dnd_mime, context.temp_allocator)
-	bytes := wl_receive_offer(p.wl_dnd_offer, mime, p.wl_dnd_serial)
-	if len(bytes) == 0 {return}
-	if p.wl_dnd_type == .File {
-		wl_emit_uri_drops(p.wl_dnd_win, string(bytes))
+	bytes := wl_receive_offer(offer, mime, p.wl_dnd_serial)
+	if len(bytes) == 0 || !wl_window_alive(win) {return}
+	if dtype == .File {
+		wl_emit_uri_drops(win, string(bytes))
 		return
 	}
 	out := make([]u8, len(bytes) + 1, context.temp_allocator)
 	copy(out, bytes)
 	out[len(bytes)] = 0
-	data_drop_callback(p.wl_dnd_win, cstring(raw_data(out)), uint(len(out)), p.wl_dnd_type)
+	data_drop_callback(win, cstring(raw_data(out)), uint(len(out)), dtype)
 }
 
 @(private = "file")
@@ -3360,7 +4440,7 @@ data_device_selection :: proc "c" (
 			wl_data_offer_destroy(p.wl_data_offer)
 			p.wl_data_offer = nil
 		}
-		p.wl_clip_mime_count = 0
+		wl_clear_mimes(p.wl_clip_mimes[:], &p.wl_clip_mime_count)
 		return
 	}
 	if p.wl_data_offer == offer {return}
@@ -3370,7 +4450,7 @@ data_device_selection :: proc "c" (
 	}
 	if p.wl_pending_offer == offer {p.wl_pending_offer = nil}
 	p.wl_data_offer = offer
-	p.wl_clip_mime_count = wl_take_pending_mimes(p.wl_clip_mimes[:])
+	p.wl_clip_mime_count = wl_take_pending_mimes(p.wl_clip_mimes[:], &p.wl_clip_mime_count)
 }
 
 // ---------------------------------------------------------------------------
@@ -3379,16 +4459,23 @@ data_device_selection :: proc "c" (
 
 wayland_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 	init_xdg_interfaces()
+	wl_load_optional_libs()
 	p := &info.platform
 	p.class_name = class_name
 	p.wl_libdecor_requested = .LibDecor in flags
 
 	p.wl_display = wl_display_connect(nil)
-	if p.wl_display == nil {return -1}
+	if p.wl_display == nil {
+		debug_report(.Error, .Wayland, "wl_display_connect failed (no Wayland compositor?)")
+		return -1
+	}
 
 	p.wl_windows = make(map[^Wl_Surface]^Window)
 	p.wl_outputs = make([dynamic]^Wayland_Output)
 	p.wl_activation_requests = make([dynamic]^Activation_Request)
+	p.wl_touches = make([dynamic]Touch_Track)
+	p.wl_globals = make([dynamic]Wl_Global_Entry)
+	p.wl_icon_sizes = make([dynamic]i32)
 
 	p.wl_registry = (^Wl_Registry)(
 		wl_proxy_marshal_flags(
@@ -3400,42 +4487,59 @@ wayland_init :: proc(class_name: string, flags: Init_Flags) -> i32 {
 			rawptr(nil),
 		),
 	)
-	if p.wl_registry == nil {return -1}
+	if p.wl_registry == nil {
+		debug_report(.Error, .Wayland, "failed to create wl_registry")
+		return -1
+	}
 	wl_proxy_add_listener(as_proxy(p.wl_registry), rawptr(&g_registry_listener), nil)
 
 	wl_roundtrip(p.wl_display)
 
-	if p.wl_compositor == nil || p.wl_shm == nil || p.wl_xdg_wm_base == nil {return -1}
+	if p.wl_compositor == nil || p.wl_shm == nil || p.wl_xdg_wm_base == nil {
+		debug_report(
+			.Error,
+			.Wayland,
+			"compositor is missing required globals (wl_compositor/wl_shm/xdg_wm_base)",
+		)
+		return -1
+	}
 	p.cursor_surface = wl_compositor_create_surface(p.wl_compositor)
 
-	p.wl_cursor_size = 24
-	p.wl_cursor_theme = wl_cursor_theme_load(nil, p.wl_cursor_size, p.wl_shm)
-
-	if p.wl_seat != nil && p.wl_data_device_manager != nil {
-		p.wl_data_device = wl_data_device_manager_get_data_device(
-			p.wl_data_device_manager,
-			p.wl_seat,
-		)
-		if p.wl_data_device != nil {
-			wl_proxy_add_listener(
-				as_proxy(p.wl_data_device),
-				rawptr(&g_data_device_listener),
-				nil,
-			)
-		}
+	max_scale: i32 = 1
+	for o in p.wl_outputs {
+		if o.scale > max_scale {max_scale = o.scale}
 	}
+	p.wl_cursor_size = 24 * max_scale
+	if wl_cursor_theme_load != nil {
+		p.wl_cursor_theme = wl_cursor_theme_load(nil, p.wl_cursor_size, p.wl_shm)
+	}
+
+	wl_ensure_data_device()
 
 	// Second roundtrip delivers seat capabilities, output and data-device events.
 	wl_roundtrip(p.wl_display)
 
-	posix.pipe(&p.wl_event_wait_stop)
+	wl_pipe_cloexec(&p.wl_event_wait_stop)
 	return 0
 }
 
 wayland_deinit :: proc() {
 	p := &info.platform
+	if p.wl_windows != nil && len(p.wl_windows) > 0 {
+		pairs := make([dynamic]Wl_Window_Pair, context.temp_allocator)
+		for surf, w in p.wl_windows {append(&pairs, Wl_Window_Pair{surf, w})}
+		for pr in pairs {
+			if p.wl_windows[pr.surface] == pr.win {wl_window_close(pr.win)}
+		}
+	}
 	if p.wl_data_source !=
 	   nil {wl_data_source_destroy(p.wl_data_source); p.wl_data_source = nil}
+	if p.wl_pending_offer != nil &&
+	   p.wl_pending_offer != p.wl_data_offer &&
+	   p.wl_pending_offer != p.wl_dnd_offer {
+		wl_data_offer_destroy(p.wl_pending_offer)
+	}
+	p.wl_pending_offer = nil
 	if p.wl_data_offer != nil {wl_data_offer_destroy(p.wl_data_offer); p.wl_data_offer = nil}
 	if p.wl_data_device != nil {
 		wl_proxy_destroy(as_proxy(p.wl_data_device))
@@ -3445,8 +4549,15 @@ wayland_deinit :: proc() {
 	if p.wl_pointer != nil {wl_proxy_destroy(as_proxy(p.wl_pointer)); p.wl_pointer = nil}
 	if p.wl_keyboard != nil {wl_proxy_destroy(as_proxy(p.wl_keyboard)); p.wl_keyboard = nil}
 	if p.wl_seat != nil {wl_proxy_destroy(as_proxy(p.wl_seat)); p.wl_seat = nil}
+	if p.wl_touch != nil {wl_proxy_destroy(as_proxy(p.wl_touch)); p.wl_touch = nil}
 	if p.wl_relative_pointer !=
-	   nil {zwp_relative_pointer_destroy(p.wl_relative_pointer); p.wl_relative_pointer = nil}
+	   nil {zwp_relative_pointer_destroy(p.wl_relative_pointer); p.wl_relative_pointer = nil; p.wl_relative_win = nil}
+	wl_clear_mimes(p.wl_pending_mimes[:], &p.wl_pending_mime_count)
+	wl_clear_mimes(p.wl_clip_mimes[:], &p.wl_clip_mime_count)
+	wl_clear_mimes(p.wl_dnd_mimes[:], &p.wl_dnd_mime_count)
+	if p.wl_touches != nil {delete(p.wl_touches); p.wl_touches = nil}
+	if p.wl_globals != nil {delete(p.wl_globals); p.wl_globals = nil}
+	if p.wl_icon_sizes != nil {delete(p.wl_icon_sizes); p.wl_icon_sizes = nil}
 
 	if p.wl_xkb_state != nil {xkb_state_unref(p.wl_xkb_state); p.wl_xkb_state = nil}
 	if p.wl_xkb_keymap != nil {xkb_keymap_unref(p.wl_xkb_keymap); p.wl_xkb_keymap = nil}
@@ -3473,7 +4584,7 @@ wayland_deinit :: proc() {
 			0,
 			nil,
 			wl_proxy_get_version(as_proxy(p.wl_decoration_manager)),
-			0,
+			WL_MARSHAL_FLAG_DESTROY,
 		)
 		p.wl_decoration_manager = nil
 	}
@@ -3485,17 +4596,19 @@ wayland_deinit :: proc() {
 	}
 	delete(p.wl_activation_requests)
 	if p.wl_icon_manager !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_icon_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_icon_manager)), 0); p.wl_icon_manager = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_icon_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_icon_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_icon_manager = nil}
 	if p.wl_activation !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_activation), 0, nil, wl_proxy_get_version(as_proxy(p.wl_activation)), 0); p.wl_activation = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_activation), 0, nil, wl_proxy_get_version(as_proxy(p.wl_activation)), WL_MARSHAL_FLAG_DESTROY); p.wl_activation = nil}
 	if p.wl_pointer_warp !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_pointer_warp), 0, nil, wl_proxy_get_version(as_proxy(p.wl_pointer_warp)), 0); p.wl_pointer_warp = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_pointer_warp), 0, nil, wl_proxy_get_version(as_proxy(p.wl_pointer_warp)), WL_MARSHAL_FLAG_DESTROY); p.wl_pointer_warp = nil}
 	if p.wl_relative_pointer_manager !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_relative_pointer_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_relative_pointer_manager)), 0); p.wl_relative_pointer_manager = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_relative_pointer_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_relative_pointer_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_relative_pointer_manager = nil}
 	if p.wl_pointer_constraints !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_pointer_constraints), 0, nil, wl_proxy_get_version(as_proxy(p.wl_pointer_constraints)), 0); p.wl_pointer_constraints = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_pointer_constraints), 0, nil, wl_proxy_get_version(as_proxy(p.wl_pointer_constraints)), WL_MARSHAL_FLAG_DESTROY); p.wl_pointer_constraints = nil}
 	if p.wl_xdg_output_manager !=
-	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_xdg_output_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_xdg_output_manager)), 0); p.wl_xdg_output_manager = nil}
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_xdg_output_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_xdg_output_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_xdg_output_manager = nil}
+	if p.wl_fractional_manager !=
+	   nil {_ = wl_proxy_marshal_flags(as_proxy(p.wl_fractional_manager), 0, nil, wl_proxy_get_version(as_proxy(p.wl_fractional_manager)), WL_MARSHAL_FLAG_DESTROY); p.wl_fractional_manager = nil}
 	if p.wl_xdg_wm_base !=
 	   nil {wl_proxy_destroy(as_proxy(p.wl_xdg_wm_base)); p.wl_xdg_wm_base = nil}
 	if p.wl_shm != nil {wl_proxy_destroy(as_proxy(p.wl_shm)); p.wl_shm = nil}
@@ -3510,6 +4623,10 @@ wayland_deinit :: proc() {
 	if p.wl_libdecor_active || libdecor_loaded {
 		libdecor_unload()
 		p.wl_libdecor_active = false
+	}
+	if p.wl_egl_display != nil {
+		egl.Terminate(p.wl_egl_display)
+		p.wl_egl_display = nil
 	}
 	if p.wl_display != nil {wl_display_disconnect(p.wl_display); p.wl_display = nil}
 
@@ -3530,9 +4647,23 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 	ws := &win.src
 	if p.wl_compositor == nil || p.wl_xdg_wm_base == nil {return nil}
 
+	ws.wl_scale = 1
+	ws.wl_scale_f = 1
+	ws.wl_released = {true, true}
+	ws.wl_expect_gl = .OpenGL in flags || .EGL in flags
 	ws.wl_surface = wl_compositor_create_surface(p.wl_compositor)
 	if ws.wl_surface == nil {return nil}
 	p.wl_windows[ws.wl_surface] = win
+	if p.wl_fractional_manager != nil {
+		ws.wl_frac_obj = wp_fractional_scale_manager_get(p.wl_fractional_manager, ws.wl_surface)
+		if ws.wl_frac_obj != nil {
+			wl_proxy_add_listener(
+				as_proxy(ws.wl_frac_obj),
+				rawptr(&g_fractional_listener),
+				rawptr(win),
+			)
+		}
+	}
 
 	title := strings.clone_to_cstring(name, context.temp_allocator)
 	app_id := strings.clone_to_cstring(p.class_name, context.temp_allocator)
@@ -3568,7 +4699,6 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 			if .NoBorder in flags && libdecor_frame_set_visibility != nil {
 				libdecor_frame_set_visibility(ws.wl_libdecor_frame, false)
 			}
-			ws.wl_x, ws.wl_y = win.x, win.y
 			ws.wl_pending_w, ws.wl_pending_h = win.w, win.h
 			if libdecor_frame_map != nil {libdecor_frame_map(ws.wl_libdecor_frame)}
 			return win
@@ -3576,7 +4706,13 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 	}
 
 	ws.wl_xdg_surface = xdg_wm_base_get_xdg_surface(p.wl_xdg_wm_base, ws.wl_surface)
-	if ws.wl_xdg_surface == nil {return nil}
+	if ws.wl_xdg_surface == nil {
+		if ws.wl_frac_obj != nil {wp_fractional_scale_destroy(ws.wl_frac_obj); ws.wl_frac_obj = nil}
+		delete_key(&p.wl_windows, ws.wl_surface)
+		wl_surface_destroy(ws.wl_surface)
+		ws.wl_surface = nil
+		return nil
+	}
 	wl_proxy_add_listener(
 		as_proxy(ws.wl_xdg_surface),
 		rawptr(&g_xdg_surface_listener),
@@ -3584,12 +4720,21 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 	)
 
 	ws.wl_xdg_toplevel = xdg_surface_get_toplevel(ws.wl_xdg_surface)
-	if ws.wl_xdg_toplevel == nil {return nil}
+	if ws.wl_xdg_toplevel == nil {
+		xdg_surface_destroy(ws.wl_xdg_surface)
+		ws.wl_xdg_surface = nil
+		if ws.wl_frac_obj != nil {wp_fractional_scale_destroy(ws.wl_frac_obj); ws.wl_frac_obj = nil}
+		delete_key(&p.wl_windows, ws.wl_surface)
+		wl_surface_destroy(ws.wl_surface)
+		ws.wl_surface = nil
+		return nil
+	}
 	wl_proxy_add_listener(
 		as_proxy(ws.wl_xdg_toplevel),
 		rawptr(&g_xdg_toplevel_listener),
 		rawptr(win),
 	)
+	wl_proxy_add_listener(as_proxy(ws.wl_surface), rawptr(&g_surface_listener), rawptr(win))
 
 	xdg_toplevel_set_title(ws.wl_xdg_toplevel, title)
 	xdg_toplevel_set_app_id(ws.wl_xdg_toplevel, app_id)
@@ -3606,11 +4751,13 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 				rawptr(win),
 			)
 			if .NoBorder in flags {
+				ws.wl_decoration_mode = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
 				zxdg_toplevel_decoration_set_mode(
 					ws.wl_decoration,
 					ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE,
 				)
 			} else {
+				ws.wl_decoration_mode = ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
 				zxdg_toplevel_decoration_set_mode(
 					ws.wl_decoration,
 					ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE,
@@ -3619,18 +4766,72 @@ wl_create_window :: proc(name: string, flags: Window_Flags, win: ^Window) -> ^Wi
 		}
 	}
 
-	ws.wl_x, ws.wl_y = win.x, win.y
 	ws.wl_pending_w, ws.wl_pending_h = win.w, win.h
 	wl_surface_commit(ws.wl_surface)
+	if !p.wl_dispatching {
+		for _ in 0 ..< 100 {
+			if ws.wl_configured {break}
+			if wl_check_display_error(p.wl_display) {break}
+			wl_wait_for_event(5)
+		}
+	}
 	return win
+}
+
+@(private = "file")
+wl_detach_window_context :: proc(win: ^Window) {
+	ws := &win.src
+	ctx := ws.gl_context
+	if ctx == nil {return}
+	ws.gl_context = nil
+	p := &info.platform
+	shared := false
+	for _, w in p.wl_windows {
+		if w != win && w.src.gl_context == ctx {shared = true; break}
+	}
+	if !shared {
+		if ctx.kind == .EGL {wl_delete_context_egl(ctx)} else {free(ctx)}
+		return
+	}
+	for i in 0 ..< len(ctx.wl_surfaces) {
+		if ctx.wl_surfaces[i].win == win {
+			e := ctx.wl_surfaces[i]
+			if e.surface != nil {egl.DestroySurface(ctx.egl_display, e.surface)}
+			if e.egl_window != nil {wl_egl_window_destroy(e.egl_window)}
+			ordered_remove(&ctx.wl_surfaces, i)
+			if ctx.egl_surface == e.surface {
+				if len(ctx.wl_surfaces) > 0 {
+					ctx.egl_surface = ctx.wl_surfaces[0].surface
+					ctx.wl_egl_window = ctx.wl_surfaces[0].egl_window
+				} else {
+					ctx.egl_surface = nil
+					ctx.wl_egl_window = nil
+				}
+			}
+			break
+		}
+	}
 }
 
 wl_window_close :: proc(win: ^Window) {
 	p := &info.platform
 	ws := &win.src
+	wl_detach_window_context(win)
 	if p.wl_focus_window == win {p.wl_focus_window = nil}
-	if p.wl_pointer_inside == win {p.wl_pointer_inside = nil}
+	if p.wl_pointer_inside == win {
+		p.wl_pointer_inside = nil
+		p.wl_axis_cont = {}
+		p.wl_axis_disc = {}
+	}
 	if p.wl_dnd_win == win {p.wl_dnd_win = nil}
+	if p.wl_relative_win == win && p.wl_relative_pointer != nil {
+		zwp_relative_pointer_destroy(p.wl_relative_pointer)
+		p.wl_relative_pointer = nil
+		p.wl_relative_win = nil
+	}
+	for i := len(p.wl_touches) - 1; i >= 0; i -= 1 {
+		if p.wl_touches[i].win == win {ordered_remove(&p.wl_touches, i)}
+	}
 	for req in p.wl_activation_requests {
 		if req != nil && req.surface == ws.wl_surface {req.surface = nil}
 	}
@@ -3641,14 +4842,19 @@ wl_window_close :: proc(win: ^Window) {
 		wl_destroy_buffer(ws.wl_icon_buffer, ws.wl_icon_data, ws.wl_icon_size)
 		ws.wl_icon_buffer, ws.wl_icon_data, ws.wl_icon_size = nil, nil, 0
 	}
-	if ws.wl_buffer !=
-	   nil {wl_destroy_buffer(ws.wl_buffer, ws.wl_buffer_data, ws.wl_buffer_size); ws.wl_buffer = nil; ws.wl_buffer_data = nil}
+	wl_destroy_window_buffer(win, false)
+	wl_destroy_window_buffer(win, true)
+	ws.wl_buffer_w, ws.wl_buffer_h = 0, 0
+	ws.wl_frame_pending = false
+	ws.wl_pending_commit = false
+	if ws.wl_frac_obj != nil {wp_fractional_scale_destroy(ws.wl_frac_obj); ws.wl_frac_obj = nil}
 	if ws.wl_libdecor_frame != nil {
 		if libdecor_frame_unref != nil {libdecor_frame_unref(ws.wl_libdecor_frame)}
 		ws.wl_libdecor_frame = nil
 	}
 	if ws.wl_decoration !=
 	   nil {zxdg_toplevel_decoration_destroy(ws.wl_decoration); ws.wl_decoration = nil}
+	ws.wl_decoration_mode = 0
 	if ws.wl_xdg_toplevel !=
 	   nil {xdg_toplevel_destroy(ws.wl_xdg_toplevel); ws.wl_xdg_toplevel = nil}
 	if ws.wl_xdg_surface !=
@@ -3666,33 +4872,51 @@ wl_window_close :: proc(win: ^Window) {
 wl_poll_events :: proc() {
 	reset_prev_state()
 	p := &info.platform
-	if p.wl_display == nil {return}
-	if wl_check_display_error(p.wl_display) {return}
+	d := p.wl_display
+	if d == nil {return}
+	if wl_check_display_error(d) {return}
 
 	// Let libdecor process its own queue first
 	if p.wl_libdecor != nil {wl_libdecor_dispatch(0)}
 
-	wl_flush(p.wl_display)
+	wl_flush(d)
 
 	for {
-		for wl_display_prepare_read(p.wl_display) != 0 {
-			if wl_display_dispatch_pending(p.wl_display) > 0 {return}
+		for wl_display_prepare_read(d) != 0 {
+			r := wl_dispatch_pending(d)
+			if r > 0 {
+				if p.wl_libdecor != nil {wl_libdecor_dispatch(0)}
+				return
+			}
+			if r < 0 {return}
 		}
 
 		fds := posix.pollfd {
-			fd     = posix.FD(wl_display_get_fd(p.wl_display)),
+			fd     = posix.FD(wl_display_get_fd(d)),
 			events = {.IN},
 		}
-		if posix.poll(&fds, 1, 0) == 0 {
-			wl_display_cancel_read(p.wl_display)
+		n := posix.poll(&fds, 1, 0)
+		if n == 0 {
+			wl_display_cancel_read(d)
+			return
+		}
+		if n < 0 {
+			wl_display_cancel_read(d)
 			return
 		}
 
 		if .IN in fds.revents {
-			wl_display_read_events(p.wl_display)
-			if wl_display_dispatch_pending(p.wl_display) > 0 {return}
+			wl_display_read_events(d)
+			r := wl_dispatch_pending(d)
+			if r > 0 {
+				if p.wl_libdecor != nil {wl_libdecor_dispatch(0)}
+				return
+			}
+			if r < 0 {return}
 		} else {
-			wl_display_cancel_read(p.wl_display)
+			// Compositor is gone
+			wl_display_cancel_read(d)
+			return
 		}
 	}
 }
@@ -3701,83 +4925,45 @@ wl_wait_for_event :: proc(wait_ms: i32) {
 	p := &info.platform
 	d := p.wl_display
 	if d == nil || wait_ms == 0 {return}
+	if wl_check_display_error(d) {return}
 
 	if p.wl_event_wait_stop[0] == 0 && p.wl_event_wait_stop[1] == 0 {
-		posix.pipe(&p.wl_event_wait_stop)
-	}
-	if p.wl_libdecor != nil {
-		fds: [3]posix.pollfd
-		display_fd := posix.FD(wl_display_get_fd(d))
-		fds[0] = {
-			fd     = display_fd,
-			events = {.IN},
-		}
-
-		nfds := 2
-		fds[1] = {
-			fd     = p.wl_event_wait_stop[0],
-			events = {.IN},
-		}
-		if libdecor_get_fd != nil {
-			lfd := libdecor_get_fd(p.wl_libdecor)
-			if lfd >= 0 && posix.FD(lfd) != display_fd {
-				fds[2] = {
-					fd     = posix.FD(lfd),
-					events = {.IN},
-				}
-				nfds = 3
-			}
-		}
-
-		wl_flush(d)
-		for wl_display_prepare_read(d) != 0 {
-			if wl_dispatch_pending(d) == -1 {return}
-		}
-
-		timeout: c.int = c.int(wait_ms)
-		_ = posix.poll(&fds[0], posix.nfds_t(nfds), timeout)
-
-		if fds[0].revents & {.IN} != {} {
-			wl_display_read_events(d)
-		} else {
-			wl_display_cancel_read(d)
-		}
-		wl_dispatch_pending(d)
-		wl_libdecor_dispatch(0)
-
-		if p.wl_stop_flag {
-			buf: [64]u8
-			posix.read(p.wl_event_wait_stop[0], &buf[0], len(buf))
-			p.wl_stop_flag = false
-		}
-		return
+		wl_pipe_cloexec(&p.wl_event_wait_stop)
 	}
 
 	wl_flush(d)
-	if wl_display_prepare_read(d) != 0 {
-		wl_dispatch_pending(d)
-		return
+	for wl_display_prepare_read(d) != 0 {
+		if wl_dispatch_pending(d) == -1 {return}
 	}
 
-	fds: [2]posix.pollfd
-	fds[0] = {
-		fd     = posix.FD(wl_display_get_fd(d)),
-		events = {.IN},
+	fds: [3]posix.pollfd
+	fds[0] = {fd = posix.FD(wl_display_get_fd(d)), events = {.IN}}
+	nfds: posix.nfds_t = 1
+	stop_idx: int = -1
+	if !(p.wl_event_wait_stop[0] == 0 && p.wl_event_wait_stop[1] == 0) {
+		stop_idx = 1
+		fds[1] = {fd = p.wl_event_wait_stop[0], events = {.IN}}
+		nfds = 2
 	}
-	fds[1] = {
-		fd     = p.wl_event_wait_stop[0],
-		events = {.IN},
+	if p.wl_libdecor != nil && libdecor_get_fd != nil {
+		lfd := libdecor_get_fd(p.wl_libdecor)
+		if lfd >= 0 && posix.FD(lfd) != fds[0].fd {
+			fds[nfds] = {fd = posix.FD(lfd), events = {.IN}}
+			nfds += 1
+		}
 	}
-	timeout: c.int = c.int(wait_ms)
-	n := posix.poll(&fds[0], 2, timeout)
+
+	n := posix.poll(&fds[0], nfds, c.int(wait_ms))
+
 	if n > 0 && .IN in fds[0].revents {
 		wl_display_read_events(d)
 	} else {
 		wl_display_cancel_read(d)
 	}
-	wl_dispatch_pending(d)
+	if n >= 0 {wl_dispatch_pending(d)}
+	if p.wl_libdecor != nil {wl_libdecor_dispatch(0)}
 
-	if p.wl_stop_flag {
+	if stop_idx >= 0 && n > 0 && .IN in fds[stop_idx].revents {
 		buf: [64]u8
 		posix.read(p.wl_event_wait_stop[0], &buf[0], len(buf))
 		p.wl_stop_flag = false
@@ -3787,6 +4973,9 @@ wl_wait_for_event :: proc(wait_ms: i32) {
 wl_stop_check_events :: proc() {
 	p := &info.platform
 	p.wl_stop_flag = true
+	if p.wl_event_wait_stop[0] == 0 && p.wl_event_wait_stop[1] == 0 {
+		wl_pipe_cloexec(&p.wl_event_wait_stop)
+	}
 	if p.wl_event_wait_stop[1] != 0 {
 		byte: u8 = 0
 		posix.write(p.wl_event_wait_stop[1], &byte, 1)
@@ -3802,8 +4991,12 @@ wl_window_show :: proc(win: ^Window) {
 	if ws.wl_surface == nil {return}
 	ws.wl_hidden = false
 	if ws.gl_context != nil {
-		// OpenGL/EGL content is presented by eglSwapBuffers.
-		wl_surface_commit(ws.wl_surface)
+		if ws.wl_configured || ws.wl_libdecor_frame != nil || ws.wl_xdg_surface == nil {
+			wl_surface_commit(ws.wl_surface)
+		}
+		return
+	}
+	if !ws.wl_configured && ws.wl_libdecor_frame == nil && ws.wl_xdg_surface != nil {
 		return
 	}
 	wl_ensure_window_buffer(win, win.w, win.h)
@@ -3813,6 +5006,7 @@ wl_window_show :: proc(win: ^Window) {
 wl_window_hide :: proc(win: ^Window) {
 	ws := &win.src
 	if ws.wl_surface == nil {return}
+	ws.wl_pending_commit = false
 	wl_surface_attach(ws.wl_surface, nil, 0, 0)
 	wl_surface_commit(ws.wl_surface)
 	ws.wl_hidden = true
@@ -3820,16 +5014,7 @@ wl_window_hide :: proc(win: ^Window) {
 }
 
 wl_window_move :: proc(win: ^Window, x, y: i32) {
-	p := &info.platform
-	win.src.wl_x, win.src.wl_y = x, y
-	// Wayland has no absolute positioning; `move` is an interactive drag.
-	if p.wl_last_serial != 0 {
-		if win.src.wl_libdecor_frame != nil && libdecor_frame_move != nil && p.wl_seat != nil {
-			libdecor_frame_move(win.src.wl_libdecor_frame, p.wl_seat, p.wl_last_serial)
-		} else if p.wl_seat != nil && win.src.wl_xdg_toplevel != nil {
-			xdg_toplevel_move(win.src.wl_xdg_toplevel, p.wl_seat, p.wl_last_serial)
-		}
-	}
+	// nop
 }
 
 wl_window_resize :: proc(win: ^Window, w, h: i32) {
@@ -3840,12 +5025,21 @@ wl_window_resize :: proc(win: ^Window, w, h: i32) {
 	if ws.wl_libdecor_frame != nil {
 		if !info.platform.wl_dispatching {wl_libdecor_dispatch(0)}
 	} else if info.platform.wl_display != nil && !info.platform.wl_dispatching {
-		wl_roundtrip(info.platform.wl_display)
+		d := info.platform.wl_display
+		wl_flush(d)
+		for _ in 0 ..< 1000 {
+			if wl_display_prepare_read(d) == 0 {
+				wl_display_cancel_read(d)
+				break
+			}
+			if wl_dispatch_pending(d) < 0 {break}
+		}
 	}
 	win.w, win.h = w, h
 	ws.wl_pending_w, ws.wl_pending_h = w, h
-	if ws.gl_context != nil && ws.gl_context.wl_egl_window != nil {
-		wl_egl_window_resize(ws.gl_context.wl_egl_window, w, h, 0, 0)
+	scale := wl_scale_int(win)
+	if ew := wl_win_egl_window(win); ew != nil {
+		wl_egl_window_resize(ew, w * scale, h * scale, 0, 0)
 	}
 	if .NoResize in win.internal.flags {
 		if ws.wl_libdecor_frame != nil && libdecor_frame_set_min_content_size != nil {
@@ -3869,19 +5063,16 @@ wl_window_resize :: proc(win: ^Window, w, h: i32) {
 		}
 	}
 	if ws.gl_context == nil {
-		wl_window_commit_buffer(win)
+		if ws.wl_configured || ws.wl_libdecor_frame != nil || ws.wl_xdg_surface == nil {
+			wl_window_commit_buffer(win)
+		}
 	} else if ws.wl_surface != nil {
 		wl_surface_commit(ws.wl_surface)
 	}
 }
 
 wl_window_set_aspect_ratio :: proc(win: ^Window, w, h: i32) {
-	// xdg-shell has no aspect-ratio request; approximate with min == max when
-	// both dimensions are given.
-	if w > 0 && h > 0 {
-		wl_window_set_min_size(win, w, h)
-		wl_window_set_max_size(win, w, h)
-	}
+	// nop
 }
 
 wl_window_set_min_size :: proc(win: ^Window, w, h: i32) {
@@ -3910,24 +5101,50 @@ wl_toplevel :: proc(win: ^Window) -> ^Xdg_Toplevel {
 }
 
 wl_window_maximize :: proc(win: ^Window) {
+	ws := &win.src
+	if ws.wl_libdecor_frame != nil && libdecor_frame_set_maximized != nil {
+		libdecor_frame_set_maximized(ws.wl_libdecor_frame)
+		return
+	}
 	if tl := wl_toplevel(win); tl != nil {xdg_toplevel_set_maximized(tl)}
 }
 
 wl_window_minimize :: proc(win: ^Window) {
-	if win.src.wl_maximized || .Maximize in win.internal.flags {return}
+	ws := &win.src
+	if ws.wl_maximized || .Maximize in win.internal.flags {return}
 	win.internal.old_x, win.internal.old_y = win.x, win.y
 	win.internal.old_w, win.internal.old_h = win.w, win.h
-	win.src.wl_minimized = true
-	if tl := wl_toplevel(win); tl != nil {xdg_toplevel_set_minimized(tl)}
+	if ws.wl_libdecor_frame != nil && libdecor_frame_set_minimized != nil {
+		libdecor_frame_set_minimized(ws.wl_libdecor_frame)
+	} else if tl := wl_toplevel(win); tl != nil {
+		xdg_toplevel_set_minimized(tl)
+	} else {
+		return
+	}
+	if !ws.wl_wm_caps_set || (ws.wl_wm_caps & (1 << 3)) != 0 {
+		ws.wl_minimized = true
+	}
 }
 
 wl_window_restore :: proc(win: ^Window) {
 	ws := &win.src
+	if ws.wl_libdecor_frame != nil {
+		if ws.wl_fullscreen && libdecor_frame_unset_fullscreen != nil {
+			libdecor_frame_unset_fullscreen(ws.wl_libdecor_frame)
+		}
+		if libdecor_frame_unset_maximized != nil {
+			libdecor_frame_unset_maximized(ws.wl_libdecor_frame)
+		}
+		ws.wl_minimized = false
+		ws.wl_suspended = false
+		return
+	}
 	tl := wl_toplevel(win)
 	if tl == nil {return}
 	if ws.wl_fullscreen {xdg_toplevel_unset_fullscreen(tl)}
 	xdg_toplevel_unset_maximized(tl)
 	ws.wl_minimized = false
+	ws.wl_suspended = false
 }
 
 wl_window_focus :: proc(win: ^Window) {
@@ -3961,10 +5178,12 @@ wl_window_set_fullscreen :: proc(win: ^Window, fullscreen: bool) {
 
 wl_window_set_floating :: proc(win: ^Window, floating: bool) {
 	// No equivalent in xdg-shell; the compositor decides stacking policy.
+	debug_report(.Warning, .Platform, "window_set_floating is not supported on Wayland")
 }
 
 wl_window_set_opacity :: proc(win: ^Window, opacity: u8) {
-	// Not supported by xdg-shell/core Wayland.
+	// Per-window opacity has no core Wayland equivalent.
+	debug_report(.Warning, .Platform, "window_set_opacity is not supported on Wayland")
 }
 
 wl_window_set_border :: proc(win: ^Window, border: bool) {
@@ -3976,9 +5195,10 @@ wl_window_set_border :: proc(win: ^Window, border: bool) {
 		return
 	}
 	if ws.wl_decoration == nil {return}
+	ws.wl_decoration_mode = border ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
 	zxdg_toplevel_decoration_set_mode(
 		ws.wl_decoration,
-		border ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE,
+		ws.wl_decoration_mode,
 	)
 }
 
@@ -4037,15 +5257,36 @@ wl_window_set_icon_ex :: proc(
 		wl_destroy_buffer(ws.wl_icon_buffer, ws.wl_icon_data, ws.wl_icon_size)
 		ws.wl_icon_buffer, ws.wl_icon_data, ws.wl_icon_size = nil, nil, 0
 	}
-	buf, pixels, size := wl_create_buffer(w, h, WL_SHM_FORMAT_ARGB8888)
+	target := w
+	if len(p.wl_icon_sizes) > 0 {
+		best_ge: i32 = 0
+		largest: i32 = 0
+		exact := false
+		for s in p.wl_icon_sizes {
+			if s == w {exact = true; break}
+			if s > largest {largest = s}
+			if s > w && (best_ge == 0 || s < best_ge) {best_ge = s}
+		}
+		if !exact {
+			if best_ge > 0 {target = best_ge} else if largest > 0 {target = largest}
+		}
+	}
+	buf, pixels, size := wl_create_buffer(target, target, WL_SHM_FORMAT_ARGB8888)
 	if buf == nil {return false}
-	for i in 0 ..< int(w * h) {
-		px: [4]u8
-		read_pixel(raw_data(data), i, format, &px)
-		pixels[i * 4 + 0] = px[2]
-		pixels[i * 4 + 1] = px[1]
-		pixels[i * 4 + 2] = px[0]
-		pixels[i * 4 + 3] = px[3]
+	for y in 0 ..< int(target) {
+		sy := i32(y) * h / target
+		for x in 0 ..< int(target) {
+			sx := i32(x) * w / target
+			px: [4]u8
+			read_pixel(raw_data(data), int(sy * w + sx), format, &px)
+			a := u32(px[3])
+			i := (y * int(target) + x) * 4
+			// wl_shm ARGB8888 is premultiplied alpha (little-endian BGRA).
+			pixels[i + 0] = u8(u32(px[2]) * a / 255)
+			pixels[i + 1] = u8(u32(px[1]) * a / 255)
+			pixels[i + 2] = u8(u32(px[0]) * a / 255)
+			pixels[i + 3] = px[3]
+		}
 	}
 	icon := xdg_toplevel_icon_manager_create_icon(p.wl_icon_manager)
 	if icon == nil {
@@ -4083,13 +5324,15 @@ wl_prepare_cursor :: proc(mouse: ^Wayland_Mouse) {
 
 	if mouse.cursor != nil {
 		cd := (^Wl_Cursor_Data)(mouse.cursor)
-		if cd.image_count > 0 && cd.images[0] != nil {
+		if cd.image_count > 0 && cd.images[0] != nil && wl_cursor_image_get_buffer != nil {
 			img := cd.images[0]
 			buf := wl_cursor_image_get_buffer((^Wl_Cursor_Image)(img))
 			wl_surface_attach(p.cursor_surface, buf, 0, 0)
 			wl_surface_commit(p.cursor_surface)
 			p.wl_cursor_hidden = false
 			p.wl_cursor_hot_x, p.wl_cursor_hot_y = i32(img.hotspot_x), i32(img.hotspot_y)
+		} else {
+			p.wl_cursor_hidden = true
 		}
 	}
 }
@@ -4127,7 +5370,7 @@ wl_create_cursor_standard :: proc(icon: Cursor_Shape) -> ^Cursor {
 	p := &info.platform
 	name := cursor_name(icon)
 	cur: ^Wl_Cursor
-	if p.wl_cursor_theme != nil {
+	if p.wl_cursor_theme != nil && wl_cursor_theme_get_cursor != nil {
 		cur = wl_cursor_theme_get_cursor(p.wl_cursor_theme, name)
 		if cur == nil {cur = wl_cursor_theme_get_cursor(p.wl_cursor_theme, "default")}
 	}
@@ -4245,13 +5488,14 @@ wl_window_move_cursor :: proc(win: ^Window, x, y: i32) {
 
 wl_window_set_cursor_visible :: proc(win: ^Window, show: bool) {
 	p := &info.platform
-	if p.wl_pointer == nil {return}
-	p.wl_mouse_hidden = !show
+	if p.wl_pointer == nil || win == nil {return}
 	p.wl_cursor_hidden = !show
 	if show {
-		wl_set_cursor(win, nil)
-		mouse := info.standard_cursors[u8(Cursor_Shape.Normal)]
-		if mouse != nil {wl_window_set_cursor(win, mouse)}
+		if win.internal.mouse != nil {
+			wl_set_cursor(win, (^Wayland_Mouse)(uintptr(win.internal.mouse^)))
+		} else {
+			wl_apply_cursor(win)
+		}
 	} else {
 		wl_pointer_set_cursor(p.wl_pointer, p.wl_pointer_serial, nil, 0, 0)
 	}
@@ -4268,7 +5512,8 @@ wl_window_flash :: proc(win: ^Window, request: Flash_Request) {
 
 wl_window_fetch_size :: proc(win: ^Window) {
 	if win.src.wl_buffer_w > 0 {
-		win.w, win.h = win.src.wl_buffer_w, win.src.wl_buffer_h
+		scale := wl_scale_int(win)
+		win.w, win.h = win.src.wl_buffer_w / scale, win.src.wl_buffer_h / scale
 	}
 }
 
@@ -4276,7 +5521,7 @@ wl_window_mouse :: proc(win: ^Window, x, y: ^i32) -> bool {
 	p := &info.platform
 	if x != nil {x^ = i32(p.wl_pointer_x)}
 	if y != nil {y^ = i32(p.wl_pointer_y)}
-	return p.wl_focus_window == win
+	return p.wl_pointer_inside == win
 }
 
 wl_get_global_mouse :: proc(x, y: ^i32) -> bool {
@@ -4308,6 +5553,11 @@ wl_window_capture_mouse :: proc(win: ^Window, state: bool) {
 				rawptr(&g_locked_pointer_listener),
 				rawptr(win),
 			)
+			zwp_locked_pointer_set_hint(
+				ws.wl_locked_pointer,
+				i32(p.wl_pointer_x * 256),
+				i32(p.wl_pointer_y * 256),
+			)
 		}
 	} else if ws.wl_locked_pointer != nil {
 		zwp_locked_pointer_destroy(ws.wl_locked_pointer)
@@ -4319,22 +5569,27 @@ wl_set_raw_mouse_mode :: proc(win: ^Window, state: bool) {
 	p := &info.platform
 	if p.wl_relative_pointer_manager == nil || p.wl_pointer == nil {return}
 	if !state {
-		if p.wl_relative_pointer != nil {
+		if p.wl_relative_pointer != nil && (win == nil || p.wl_relative_win == win) {
 			zwp_relative_pointer_destroy(p.wl_relative_pointer)
 			p.wl_relative_pointer = nil
+			p.wl_relative_win = nil
 		}
 		return
 	}
-	if p.wl_relative_pointer != nil {return}
+	if p.wl_relative_pointer != nil {
+		p.wl_relative_win = win
+		return
+	}
 	p.wl_relative_pointer = zwp_relative_pointer_manager_get(
 		p.wl_relative_pointer_manager,
 		p.wl_pointer,
 	)
+	p.wl_relative_win = win
 	if p.wl_relative_pointer != nil {
 		wl_proxy_add_listener(
 			as_proxy(p.wl_relative_pointer),
 			rawptr(&g_relative_pointer_listener),
-			nil,
+			rawptr(win),
 		)
 	}
 }
@@ -4353,10 +5608,17 @@ wl_window_is_maximized :: proc(win: ^Window) -> bool {
 }
 
 wl_window_is_floating :: proc(win: ^Window) -> bool {
-	return false
+	return .Floating in win.internal.flags
 }
 
 wl_window_get_monitor :: proc(win: ^Window) -> ^Monitor {
+	if win.src.wl_output != nil {
+		wl_poll_monitors()
+		want := u64(uintptr(win.src.wl_output))
+		for node := info.monitors.list.head; node != nil; node = node.next {
+			if !node.disconnected && node.platform_id == want {return &node.mon}
+		}
+	}
 	center_x := win.x + win.w / 2
 	center_y := win.y + win.h / 2
 	for node := info.monitors.list.head; node != nil; node = node.next {
@@ -4386,9 +5648,17 @@ wl_write_clipboard :: proc(data: Transfer_Data) -> bool {
 	p.wl_data_source = wl_data_device_manager_create_data_source(p.wl_data_device_manager)
 	if p.wl_data_source == nil {return false}
 	wl_proxy_add_listener(as_proxy(p.wl_data_source), rawptr(&g_data_source_listener), nil)
-	wl_data_source_offer(p.wl_data_source, "text/plain;charset=utf-8")
-	wl_data_source_offer(p.wl_data_source, "text/plain")
-	wl_data_source_offer(p.wl_data_source, "UTF8_STRING")
+	switch data.type {
+	case .File, .URL:
+		wl_data_source_offer(p.wl_data_source, "text/uri-list")
+		wl_data_source_offer(p.wl_data_source, "text/plain;charset=utf-8")
+	case .Image:
+		wl_data_source_offer(p.wl_data_source, "image/png")
+	case .Text, .Unknown, .None:
+		wl_data_source_offer(p.wl_data_source, "text/plain;charset=utf-8")
+		wl_data_source_offer(p.wl_data_source, "text/plain")
+		wl_data_source_offer(p.wl_data_source, "UTF8_STRING")
+	}
 	wl_data_device_set_selection(p.wl_data_device, p.wl_data_source, p.wl_last_serial)
 	wl_flush(p.wl_display)
 	return true
@@ -4396,25 +5666,49 @@ wl_write_clipboard :: proc(data: Transfer_Data) -> bool {
 
 wl_read_clipboard :: proc(requested: Transfer_Type) -> (Transfer_Data, bool) {
 	p := &info.platform
-	if len(p.wl_selection.data) > 0 {
+	if len(p.wl_selection.data) > 0 &&
+	   (requested == .None || requested == .Unknown || requested == p.wl_selection.type) {
 		return clone_transfer_data(p.wl_selection), true
 	}
 	if p.wl_data_offer == nil {return {}, false}
 
 	mimes := p.wl_clip_mimes[:]
 	count := p.wl_clip_mime_count
-	index := wl_mime_index(mimes, count, "text/plain;charset=utf-8")
-	if index < 0 {index = wl_mime_index(mimes, count, "text/plain")}
-	if index < 0 {index = wl_mime_index(mimes, count, "UTF8_STRING")}
-	if index < 0 {index = wl_mime_index(mimes, count, "text/uri-list")}
+	candidates: []string
+	#partial switch requested {
+	case .File, .URL:
+		candidates = {"text/uri-list"}
+	case .Image:
+		candidates = {"image/png", "image/x-icon"}
+	case:
+		candidates = {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/uri-list"}
+	}
+	index := -1
+	for c in candidates {
+		index = wl_mime_index(mimes, count, c)
+		if index >= 0 {break}
+	}
+	if index < 0 && requested != .Text && requested != .None && requested != .Unknown {
+		return {}, false
+	}
 	if index < 0 {return {}, false}
 
-	mime := strings.clone_to_cstring(mimes[index], context.temp_allocator)
+	actual := mimes[index]
+	data_type: Transfer_Type = requested
+	switch {
+	case actual == "text/uri-list":
+		data_type = .File
+	case actual == "image/png" || actual == "image/x-icon":
+		data_type = .Image
+	case actual == "text/plain;charset=utf-8" || actual == "text/plain" || actual == "UTF8_STRING":
+		data_type = .Text
+	}
+	mime := strings.clone_to_cstring(actual, context.temp_allocator)
 	tmp := wl_receive_offer(p.wl_data_offer, mime, p.wl_last_serial)
 	if len(tmp) == 0 {return {}, false}
 
 	data := Transfer_Data {
-		type = requested,
+		type = data_type,
 		data = make([]u8, len(tmp)),
 	}
 	for i in 0 ..< len(tmp) {data.data[i] = u8(tmp[i])}
@@ -4438,11 +5732,8 @@ wl_window_create_surface_ptr :: proc(
 	surface.data = data
 	surface.w, surface.h = w, h
 	surface.format = format
-	size := uint(w * h * 4)
-	buf := _alloc_bytes(size)
-	if buf == nil {return false}
-	surface.native.wl_data = buf
-	surface.native.wl_size = size
+	surface.native.wl_data = nil
+	surface.native.wl_size = 0
 	surface.native.wl_format = .BGRA8
 	return true
 }
@@ -4457,24 +5748,63 @@ wl_create_surface_ptr :: proc(
 }
 
 wl_window_blit_surface :: proc(win: ^Window, surface: ^Surface) {
-	if surface == nil {return}
-	wl_ensure_window_buffer(win, win.w, win.h)
+	if surface == nil || win == nil {return}
 	ws := &win.src
-	if ws.wl_buffer == nil {return}
+	wl_ensure_window_buffer(win, win.w, win.h)
+	if ws.wl_buffer_w <= 0 {return}
+	data, idx, ok := wl_acquire_write_buffer(win)
+	if !ok || data == nil {return}
+	bw, bh := int(ws.wl_buffer_w), int(ws.wl_buffer_h)
+	scale := int(wl_scale_int(win))
 	cw := min(win.w, surface.w)
 	ch := min(win.h, surface.h)
 	channels := int(layout(surface.format).channels)
-	for row in 0 ..< int(ch) {
-		dst := ws.wl_buffer_data[row * int(win.w) * 4:row * int(win.w) * 4 + int(cw) * 4]
-		src := surface.data[row *
-		int(surface.w) *
-		channels:row * int(surface.w) * channels +
-		int(cw) * channels]
-		convert_image_data(dst, cw, 1, .BGRA8, src, surface.format, surface.convert_func)
+	buf := data[:int(ws.wl_buffer_size)]
+	if scale == 1 {
+		for row in 0 ..< int(ch) {
+			dst := buf[row * bw * 4:row * bw * 4 + int(cw) * 4]
+			src := surface.data[row *
+			int(surface.w) *
+			channels:row * int(surface.w) * channels +
+			int(cw) * channels]
+			if surface.format == .BGRA8 && surface.convert_func == nil {
+				copy(dst, src)
+			} else {
+				convert_image_data(dst, cw, 1, .BGRA8, src, surface.format, surface.convert_func)
+			}
+			// wl_shm ARGB8888 alpha is premultiplied.
+			wl_premultiply_bgra(dst)
+		}
+	} else {
+		row_tmp := make([]u8, int(cw) * 4, context.temp_allocator)
+		for sy in 0 ..< int(ch) {
+			src := surface.data[sy *
+			int(surface.w) *
+			channels:sy * int(surface.w) * channels +
+			int(cw) * channels]
+			if surface.format == .BGRA8 && surface.convert_func == nil {
+				copy(row_tmp, src)
+			} else {
+				convert_image_data(row_tmp, cw, 1, .BGRA8, src, surface.format, surface.convert_func)
+			}
+			wl_premultiply_bgra(row_tmp)
+			for dy in 0 ..< scale {
+				y := sy * scale + dy
+				if y >= bh {break}
+				dst := buf[y * bw * 4:y * bw * 4 + bw * 4]
+				for x in 0 ..< bw {
+					sx := x / scale
+					if sx >= int(cw) {break}
+					copy(dst[x * 4:x * 4 + 4], row_tmp[sx * 4:sx * 4 + 4])
+				}
+			}
+		}
 	}
-	wl_surface_attach(ws.wl_surface, ws.wl_buffer, 0, 0)
-	wl_surface_damage(ws.wl_surface, 0, 0, cw, ch)
-	wl_surface_commit(ws.wl_surface)
+	if !ws.wl_configured && ws.wl_libdecor_frame == nil && ws.wl_xdg_surface != nil {
+		ws.wl_active_b = idx
+		return
+	}
+	wl_commit_swb(win, idx)
 }
 
 wl_surface_free_ptr :: proc(surface: ^Surface) {
@@ -4492,6 +5822,11 @@ wl_poll_monitors :: proc() {
 	p := &info.platform
 	if p.wl_display == nil {return}
 
+	snaps := make([dynamic]Wl_Monitor_Snap, context.temp_allocator)
+	for n := info.monitors.list.head; n != nil; n = n.next {
+		append(&snaps, Wl_Monitor_Snap{n, n.disconnected})
+	}
+
 	for o in p.wl_outputs {
 		node: ^Monitor_Node
 		for n := info.monitors.list.head; n != nil; n = n.next {
@@ -4504,7 +5839,7 @@ wl_poll_monitors :: proc() {
 		node.disconnected = false
 		m := &node.mon
 		m.node = node
-		if o.has_logical && o.logical_w > 0 && o.logical_h > 0 {
+		if o.has_logical && o.logical_w > 0 && o.logical_h > 0 && (o.done || o.xdg_done) {
 			m.x, m.y = o.logical_x, o.logical_y
 			m.mode.w, m.mode.h = o.logical_w, o.logical_h
 			m.pixel_ratio = o.logical_w > 0 ? f32(o.w) / f32(o.logical_w) : f32(o.scale)
@@ -4533,11 +5868,32 @@ wl_poll_monitors :: proc() {
 		n.disconnected = !found
 	}
 	if len(p.wl_outputs) > 0 {
-		for n := info.monitors.list.head; n != nil; n = n.next {
-			if !n.disconnected {
-				info.monitors.primary = n
+		keep_primary := info.monitors.primary != nil && !info.monitors.primary.disconnected
+		if !keep_primary {
+			for n := info.monitors.list.head; n != nil; n = n.next {
+				if !n.disconnected {
+					info.monitors.primary = n
+					break
+				}
+			}
+		}
+	}
+
+	for n := info.monitors.list.head; n != nil; n = n.next {
+		was_disconnected := true
+		seen := false
+		for s in snaps {
+			if s.node == n {
+				was_disconnected = s.disconnected
+				seen = true
 				break
 			}
+		}
+		was_connected := seen && !was_disconnected
+		if was_connected && n.disconnected {
+			monitor_callback(info.root, &n.mon, false)
+		} else if !was_connected && !n.disconnected {
+			monitor_callback(info.root, &n.mon, true)
 		}
 	}
 }
@@ -4598,9 +5954,36 @@ get_wl_egl_display :: proc() -> egl.Display {
 	d := egl.GetPlatformDisplay(.WAYLAND_KHR, rawptr(p.wl_display), nil)
 	if d == nil {return nil}
 	major, minor: i32
-	if egl.Initialize(d, &major, &minor) == false {return nil}
+	if egl.Initialize(d, &major, &minor) == false {
+		egl.Terminate(d)
+		return nil
+	}
 	p.wl_egl_display = d
 	return d
+}
+
+@(private = "file")
+wl_win_egl_entry :: proc(win: ^Window) -> ^Wl_Egl_Win_Surface {
+	if win == nil || win.src.gl_context == nil {return nil}
+	ctx := win.src.gl_context
+	for i in 0 ..< len(ctx.wl_surfaces) {
+		if ctx.wl_surfaces[i].win == win {return &ctx.wl_surfaces[i]}
+	}
+	return nil
+}
+
+@(private = "file")
+wl_win_egl_window :: proc(win: ^Window) -> rawptr {
+	e := wl_win_egl_entry(win)
+	return e != nil ? e.egl_window : nil
+}
+
+@(private = "file")
+wl_win_egl_surface :: proc(win: ^Window) -> egl.Surface {
+	e := wl_win_egl_entry(win)
+	if e != nil {return e.surface}
+	if win != nil && win.src.gl_context != nil {return win.src.gl_context.egl_surface}
+	return nil
 }
 
 wl_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
@@ -4608,41 +5991,49 @@ wl_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	if d == nil {return nil}
 	h := hints
 	if h == nil {
-		d := DEFAULT_GL_HINTS
-		h = &d
+		dh := DEFAULT_GL_HINTS
+		h = &dh
 	}
-
-	config_attribs := [15]i32 {
-		egl.SURFACE_TYPE,
-		egl.WINDOW_BIT,
-		egl.RENDERABLE_TYPE,
-		egl.OPENGL_BIT,
-		egl.RED_SIZE,
-		h.red,
-		egl.GREEN_SIZE,
-		h.green,
-		egl.BLUE_SIZE,
-		h.blue,
-		egl.ALPHA_SIZE,
-		h.alpha,
+	is_es := h.profile == .ES
+	renderable: i32 = is_es ? egl.OPENGL_ES_BIT : egl.OPENGL_BIT
+	config_attribs := [21]i32 {
+		egl.SURFACE_TYPE, egl.WINDOW_BIT,
+		egl.RENDERABLE_TYPE, renderable,
+		egl.RED_SIZE, h.red,
+		egl.GREEN_SIZE, h.green,
+		egl.BLUE_SIZE, h.blue,
+		egl.ALPHA_SIZE, h.alpha,
+		egl.DEPTH_SIZE, h.depth,
+		egl.STENCIL_SIZE, h.stencil,
+		egl.SAMPLE_BUFFERS, h.samples > 0 ? 1 : 0,
+		egl.SAMPLES, h.samples,
 		egl.NONE,
-		0,
-		0,
 	}
 	config: egl.Config
 	num: i32
 	if egl.ChooseConfig(d, &config_attribs[0], &config, 1, &num) == false ||
 	   num == 0 {return nil}
 
-	egl.BindAPI(egl.OPENGL_API)
-	ctx_attribs := [5]i32 {
-		egl.CONTEXT_MAJOR_VERSION,
-		max(h.major, 1),
-		egl.CONTEXT_MINOR_VERSION,
-		h.minor,
-		egl.NONE,
+	if egl.BindAPI(is_es ? egl.OPENGL_ES_API : egl.OPENGL_API) == false {return nil}
+	share_ctx: egl.Context = nil
+	if h.share != nil && h.share.kind == .EGL {
+		share_ctx = h.share.egl_context
+	} else if h.share_egl != nil {
+		share_ctx = transmute(egl.Context)h.share_egl
 	}
-	ctx := egl.CreateContext(d, config, nil, &ctx_attribs[0])
+	ctx_attribs := [7]i32 {
+		egl.CONTEXT_MAJOR_VERSION, max(h.major, 1),
+		egl.CONTEXT_MINOR_VERSION, h.minor,
+		egl.NONE, 0, 0,
+	}
+	if is_es {
+		ctx_attribs = [7]i32 {
+			egl.CONTEXT_CLIENT_VERSION, max(h.major, 2),
+			egl.CONTEXT_MINOR_VERSION, h.minor,
+			egl.NONE, 0, 0,
+		}
+	}
+	ctx := egl.CreateContext(d, config, share_ctx, &ctx_attribs[0])
 	if ctx == nil {return nil}
 
 	out := new(GL_Context)
@@ -4650,18 +6041,31 @@ wl_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	out.egl_display = d
 	out.egl_config = config
 	out.egl_context = ctx
+	out.major, out.minor = max(h.major, 1), h.minor
 	return out
 }
 
 wl_delete_context_egl :: proc(ctx: ^GL_Context) {
 	if ctx == nil {return}
-	if ctx.egl_surface != nil {egl.DestroySurface(ctx.egl_display, ctx.egl_surface)}
+	if ctx.egl_context != nil && egl.GetCurrentContext() == ctx.egl_context {
+		egl.MakeCurrent(ctx.egl_display, nil, nil, nil)
+	}
+	had_entries := len(ctx.wl_surfaces) > 0
+	for e in ctx.wl_surfaces {
+		if e.surface != nil {egl.DestroySurface(ctx.egl_display, e.surface)}
+		if e.egl_window != nil {wl_egl_window_destroy(e.egl_window)}
+	}
+	if ctx.wl_surfaces != nil {delete(ctx.wl_surfaces)}
+	if !had_entries {
+		if ctx.egl_surface != nil {egl.DestroySurface(ctx.egl_display, ctx.egl_surface)}
+		if ctx.wl_egl_window != nil {wl_egl_window_destroy(ctx.wl_egl_window)}
+	}
 	if ctx.egl_context != nil {egl.DestroyContext(ctx.egl_display, ctx.egl_context)}
-	if ctx.wl_egl_window != nil {wl_egl_window_destroy(ctx.wl_egl_window)}
 	free(ctx)
 }
 
 wl_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
+	if win == nil {return false}
 	if ctx == nil {
 		if win.src.gl_context != nil {
 			egl.MakeCurrent(win.src.gl_context.egl_display, nil, nil, nil)
@@ -4669,25 +6073,42 @@ wl_window_set_context_egl :: proc(win: ^Window, ctx: ^GL_Context) -> bool {
 		win.src.gl_context = nil
 		return true
 	}
-	if ctx.egl_surface == nil {
-		if ctx.wl_egl_window == nil {
-			ctx.wl_egl_window = wl_egl_window_create(win.src.wl_surface, win.w, win.h)
-			if ctx.wl_egl_window == nil {return false}
-		}
-		ctx.egl_surface = egl.CreateWindowSurface(
+	if win.src.wl_surface == nil {return false}
+	entry := wl_win_egl_entry_for(ctx, win)
+	surf: egl.Surface
+	ew: rawptr
+	if entry == nil {
+		scale := wl_scale_int(win)
+		ew = wl_egl_window_create(win.src.wl_surface, win.w * scale, win.h * scale)
+		if ew == nil {return false}
+		surf = egl.CreateWindowSurface(
 			ctx.egl_display,
 			ctx.egl_config,
-			egl.NativeWindowType(ctx.wl_egl_window),
+			egl.NativeWindowType(ew),
 			nil,
 		)
-		if ctx.egl_surface == nil {return false}
+		if surf == nil {
+			wl_egl_window_destroy(ew)
+			return false
+		}
+		append(&ctx.wl_surfaces, Wl_Egl_Win_Surface{win = win, egl_window = ew, surface = surf})
+	} else {
+		ew, surf = entry.egl_window, entry.surface
 	}
-	if egl.MakeCurrent(ctx.egl_display, ctx.egl_surface, ctx.egl_surface, ctx.egl_context) ==
-	   false {
+	ctx.wl_egl_window, ctx.egl_surface = ew, surf
+	if egl.MakeCurrent(ctx.egl_display, surf, surf, ctx.egl_context) == false {
 		return false
 	}
 	win.src.gl_context = ctx
 	return true
+}
+
+@(private = "file")
+wl_win_egl_entry_for :: proc(ctx: ^GL_Context, win: ^Window) -> ^Wl_Egl_Win_Surface {
+	for i in 0 ..< len(ctx.wl_surfaces) {
+		if ctx.wl_surfaces[i].win == win {return &ctx.wl_surfaces[i]}
+	}
+	return nil
 }
 
 wl_window_get_context_egl :: proc(win: ^Window) -> ^GL_Context {return win.src.gl_context}
@@ -4695,15 +6116,19 @@ wl_window_get_context_egl :: proc(win: ^Window) -> ^GL_Context {return win.src.g
 wl_window_make_current_context_egl :: proc(win: ^Window) {
 	ctx := win.src.gl_context
 	if ctx == nil || ctx.kind != .EGL {return}
-	egl.MakeCurrent(ctx.egl_display, ctx.egl_surface, ctx.egl_surface, ctx.egl_context)
+	surf := wl_win_egl_surface(win)
+	egl.MakeCurrent(ctx.egl_display, surf, surf, ctx.egl_context)
 }
 
 wl_window_swap_buffers_egl :: proc(win: ^Window) {
 	ctx := win.src.gl_context
 	if ctx == nil || ctx.kind != .EGL {return}
-	// TODO: do we need to do this?
-	if win.src.wl_minimized || win.src.wl_hidden || .Minimize in win.internal.flags {return}
-	egl.SwapBuffers(ctx.egl_display, ctx.egl_surface)
+	if win.src.wl_hidden {return}
+	surf := wl_win_egl_surface(win)
+	if surf == nil {return}
+	if egl.SwapBuffers(ctx.egl_display, surf) {
+		win.src.wl_mapped = true
+	}
 }
 
 wl_window_swap_interval_egl :: proc(win: ^Window, interval: i32) {

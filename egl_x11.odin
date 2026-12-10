@@ -65,6 +65,7 @@ x11_create_context_egl :: proc(hints: ^GL_Hints) -> ^GL_Context {
 	out.egl_display = d
 	out.egl_config = config
 	out.egl_context = ctx
+	out.major, out.minor = max(h.major, 1), h.minor
 	return out
 }
 

@@ -1483,15 +1483,15 @@ key_char_callback :: proc(win: ^Window, codepoint: u32) {
 }
 
 key_callback :: proc(win: ^Window, key: Key, mod: Key_Modifiers, repeat: bool, state: bool) {
+	k := u16(key) % KEY_FINAL
+	info.keyboard[k].prev = info.keyboard[k].current
+	info.keyboard[k].current = state
+
 	if state {
 		if .Key_Pressed not_in win.internal.enabled_events {return}
 	} else {
 		if .Key_Released not_in win.internal.enabled_events {return}
 	}
-
-	k := u16(key) % KEY_FINAL
-	info.keyboard[k].prev = info.keyboard[k].current
-	info.keyboard[k].current = state
 
 	event_queue_push_and_call(
 		Key_Event {
@@ -1505,15 +1505,15 @@ key_callback :: proc(win: ^Window, key: Key, mod: Key_Modifiers, repeat: bool, s
 }
 
 mouse_button_callback :: proc(win: ^Window, button: Mouse_Button, press: bool) {
+	b := u8(button) % MOUSE_FINAL
+	info.mouse_buttons[b].prev = info.mouse_buttons[b].current
+	info.mouse_buttons[b].current = press
+
 	if press {
 		if .Mouse_Button_Pressed not_in win.internal.enabled_events {return}
 	} else {
 		if .Mouse_Button_Released not_in win.internal.enabled_events {return}
 	}
-
-	b := u8(button) % MOUSE_FINAL
-	info.mouse_buttons[b].prev = info.mouse_buttons[b].current
-	info.mouse_buttons[b].current = press
 
 	event_queue_push_and_call(
 		Mouse_Button_Event{header = {window = win}, button = button, pressed = press},
